@@ -249,7 +249,7 @@
       <a href="./EngL1.html" style="background: #2563eb; color: #ffffff;">
         📘 切換到 EngL1
       </a>
-      <a href="./EngL2.html" style="background: #dcfce7; color: #16a34a;">
+      <a href="./EngL2.html" id="nav-engl2" style="background: #dcfce7; color: #16a34a;">
         📗 切換到 EngL2
       </a>
     </div>
@@ -265,6 +265,7 @@
       <button type="button" class="btn-warning btn-sm" style="white-space: nowrap; flex-shrink: 0;" onclick="speakText('Hello! Good morning!', 0.95)">🔊 測試聲音</button>
     </div>
 
+    <div id="app-main-content" class="hidden">
     <!-- 五天漸進累積控制卡 -->
     <div class="card">
       <div class="day-selector" id="day-selector"></div>
@@ -412,8 +413,11 @@
         <button class="btn-primary w-full hidden" id="btn-quiz-next" style="margin-top: 10px;" onclick="nextQuizQuestion()">下一題 ➔</button>
       </div>
     </div>
+    </div>
   </div>
 
+  <script src="./config.js"></script>
+  <script src="./learning-tracker.js"></script>
   <script>
     /**
      * =========================================================================
@@ -562,8 +566,9 @@
     const ALL_WORDS = Object.values(DAY_MODULES).flatMap(m => m.words);
     const CATEGORIES = ["全部", "家人稱謂", "居家空間", "家具與日常用品", "居家常見動作", "常吃的水果", "睡覺與時間"];
 
-    // 狀態變數（預設 Day 5 完整呈現 63 字，可自由切換 Day 1～5 累積瀏覽）
-    let selectedDay = 5;
+    // 狀態變數（由 Google 試算表開始日期與過關進度動態控制開放天數，防止提早學習）
+    let selectedDay = 1;
+    let activeStudentKey = "";
     let scopeMode = "cumulative"; // "cumulative" | "only"
     let activeTab = "story";      // "story" | "vocab" | "practice"
     let activeCategory = "全部";
@@ -688,21 +693,30 @@
       }
     }
 
-    // 渲染五天累積控制列
+    // 渲染五天累積控制列（依學習紀錄表解鎖上限上鎖未開放天數）
     function renderDayControls() {
       const container = document.getElementById("day-selector");
       container.innerHTML = "";
+      const maxUnlockedDay = window.LearningTracker ? LearningTracker.getMaxEngL1Day() : 0;
+
       for (let d = 1; d <= TOTAL_DAYS; d++) {
         const mod = DAY_MODULES[d];
+        const isUnlocked = d <= maxUnlockedDay;
+        const isCompleted = window.LearningTracker ? LearningTracker.isLevelCompleted(d) : false;
         const btn = document.createElement("button");
         btn.type = "button";
-        btn.className = `day-btn ${d === selectedDay ? "active" : ""}`;
+        btn.className = `day-btn ${d === selectedDay && isUnlocked ? "active" : ""} ${!isUnlocked ? "locked" : ""} ${isCompleted ? "completed" : ""}`;
+        const iconPrefix = !isUnlocked ? "🔒 " : (isCompleted ? "✅ " : "");
         btn.innerHTML = `
-          <span class="day-label">Day ${d}</span>
+          <span class="day-label">${iconPrefix}Day ${d}</span>
           <span class="day-count">${mod.title}</span>
-          <span class="day-count">+${mod.words.length}字</span>
+          <span class="day-count">${isUnlocked ? `+${mod.words.length}字` : "未解鎖"}</span>
         `;
         btn.onclick = () => {
+          if (!isUnlocked) {
+            if (window.LearningTracker) LearningTracker.showLockedNotice(d);
+            return;
+          }
           selectedDay = d;
           onPoolChanged();
         };
@@ -745,7 +759,8 @@
       fourIndex = 0;
       fourStage = 0;
       showFourZh = false;
-      storyUnlocked = false;
+      storyUnlocked = window.LearningTracker ? LearningTracker.isLevelCompleted(selectedDay) : false;
+      if (window.LearningTracker) LearningTracker.resetSpeechScores();
       renderDayControls();
       renderStoryTab();
       renderVocab();
@@ -774,6 +789,7 @@
       fourIndex = 0;
       fourStage = 0;
       showFourZh = false;
+      if (window.LearningTracker) LearningTracker.resetSpeechScores();
       renderStoryTab();
     }
 
@@ -982,6 +998,13 @@
       }
       document.getElementById("quiz-score").textContent = `答對 ${quizCorrect} / ${quizCount}`;
       document.getElementById("btn-quiz-next").classList.remove("hidden");
+      if (window.LearningTracker && quizCount > 0 && quizCount % 5 === 0) {
+        LearningTracker.reportQuizProgress({
+          unitTitle: `EngL1 Day 1~${selectedDay} 單字庫`,
+          correct: quizCorrect,
+          total: quizCount
+        });
+      }
     }
 
     // --- 故事逐句四維闖關 ---
@@ -1063,10 +1086,18 @@
         showFourZh = false;
         renderFourState();
       } else {
-        // 全部句子完成，解鎖完整故事！
+        // 全部句子完成，解鎖完整故事並上傳過關紀錄！
         storyUnlocked = true;
         fourStage = 0;
         renderStoryTab();
+        const dayMod = DAY_MODULES[selectedDay];
+        if (window.LearningTracker) {
+          LearningTracker.reportUnitComplete({
+            unitLevel: selectedDay,
+            unitTitle: `EngL1 Day ${selectedDay}｜${dayMod ? dayMod.title : ""}`,
+            detail: `完成 ${pool.length} 句四維故事闖關（模式：${scopeMode === "only" ? "當日新增" : "累積 Day 1~" + selectedDay}）`
+          });
+        }
       }
     }
 
@@ -1116,6 +1147,7 @@
 
       const similarity = calculateSimilarity(normalizeText(item.en), normalizeText(transcript));
       if (similarity >= 0.65) {
+        if (window.LearningTracker) LearningTracker.recordSpeechScore(similarity);
         showFeedback("speak-feedback", `✅ 念得很棒：「${transcript}」（準確度 ${Math.round(similarity * 100)}%）！`, true);
         resetMicButton("🎤 開始收音");
         setTimeout(nextStage, 1100);
@@ -1391,11 +1423,57 @@
       if (writeInput) writeInput.addEventListener("input", updateBlankPreview);
     });
 
+    function syncNavAndDaysWithStudent(student) {
+      const navL2 = document.getElementById("nav-engl2");
+      if (navL2) {
+        const l2Unlocked = student && student.unlockedLevel >= 6;
+        if (l2Unlocked) {
+          navL2.classList.remove("top-nav-locked");
+          navL2.textContent = "📗 切換到 EngL2";
+          navL2.onclick = null;
+        } else {
+          navL2.classList.add("top-nav-locked");
+          navL2.textContent = "🔒 EngL2（未解鎖）";
+          navL2.onclick = (ev) => {
+            ev.preventDefault();
+            if (window.LearningTracker) LearningTracker.showLockedNotice(6);
+          };
+        }
+      }
+
+      if (!student || student.unlockedLevel <= 0) return;
+
+      const maxDay = Math.min(5, student.unlockedLevel);
+      if (activeStudentKey !== student.name) {
+        activeStudentKey = student.name;
+        selectedDay = maxDay;
+        onPoolChanged();
+        return;
+      }
+
+      if (selectedDay > maxDay) {
+        selectedDay = maxDay;
+        onPoolChanged();
+        return;
+      }
+
+      renderDayControls();
+      renderStoryTab();
+      renderVocab();
+    }
+
     // 初始化
     initIosAudioTip();
-    renderDayControls();
-    renderStoryTab();
-    renderVocab();
+    if (window.LearningTracker) {
+      LearningTracker.init({
+        page: "EngL1",
+        onStateUpdate: syncNavAndDaysWithStudent
+      });
+    } else {
+      renderDayControls();
+      renderStoryTab();
+      renderVocab();
+    }
   </script>
 </body>
 </html>

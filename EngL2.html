@@ -118,6 +118,7 @@
       <button type="button" class="btn-warning" style="width: auto; margin-top: 0; padding: 6px 10px; font-size: 0.82rem; white-space: nowrap; flex-shrink: 0;" onclick="speakText('Hello! Good morning!', 0.95)">🔊 測試聲音</button>
     </div>
 
+    <div id="app-main-content" class="hidden">
     <div class="progress-bar">
       <div class="step-badge active" id="badge-0">1. 聽 🎧</div>
       <div class="step-badge" id="badge-1">2. 說 🎙️</div>
@@ -181,8 +182,11 @@
         <div id="write-feedback" class="feedback hidden"></div>
       </div>
     </div>
+    </div>
   </div>
 
+  <script src="./config.js"></script>
+  <script src="./learning-tracker.js"></script>
   <script>
     const sentences = [
       { en: "Could you please say that again?", zh: "請問你可以再說一次嗎？" },
@@ -326,9 +330,21 @@
         currentStage++;
         renderCurrentState();
       } else {
+        const finishedAll = (currentIndex === sentences.length - 1);
         currentStage = 0;
         currentIndex = (currentIndex + 1) % sentences.length;
-        alert("🎉 太棒了！這一句的『聽、說、讀、寫』全部闖關成功，進入下一句！");
+        if (finishedAll) {
+          if (window.LearningTracker) {
+            LearningTracker.reportUnitComplete({
+              unitLevel: 6,
+              unitTitle: "EngL2｜進階日常對話四維闖關",
+              detail: `完成全部 ${sentences.length} 句日常對話四維闖關`
+            });
+          }
+          alert("🏆 太棒了！你已完成 EngL2 全部對話的『聽、說、讀、寫』闖關，學習紀錄已自動存入試算表！");
+        } else {
+          alert("🎉 太棒了！這一句的『聽、說、讀、寫』全部闖關成功，進入下一句！");
+        }
         renderCurrentState();
       }
     }
@@ -382,6 +398,7 @@
       );
 
       if (similarity >= 0.65) {
+        if (window.LearningTracker) LearningTracker.recordSpeechScore(similarity);
         showFeedback("speak-feedback", `✅ 念得很棒：「${transcript}」（準確度 ${Math.round(similarity * 100)}%）！`, true);
         resetMicButton("🎤 開始收音");
         setTimeout(nextStage, 1200);
@@ -682,6 +699,14 @@
 
     initIosAudioTip();
     init();
+    if (window.LearningTracker) {
+      LearningTracker.init({
+        page: "EngL2",
+        onStateUpdate: function () {
+          renderCurrentState();
+        }
+      });
+    }
   </script>
 </body>
 </html>

@@ -1,19 +1,401 @@
+/**
+ * ============================================================================
+ * 兒童英文聽說讀寫四維訓練 — Google 試算表學習進度控制與紀錄後端 API
+ * - 時區：Asia/Taipei
+ * - 功能：
+ *   1. 自動建立「📘 兒童英文學習進度與紀錄表」（含：學生設定、學習紀錄明細、使用說明與單元表）
+ *   2. 依據每位學生的「開始日期」＋「前一單元完成狀態」＋「每日限過一關」雙重把關，防止提早學習
+ *   3. 接收前端（GitHub Pages）傳來的過關與測驗紀錄，自動寫入 Google 試算表（手機端免登入 Google）
+ * ============================================================================
+ */
+
+const TIMEZONE = "Asia/Taipei";
+const PROP_SHEET_ID = "LEARNING_SPREADSHEET_ID";
+
+const UNIT_CATALOG = [
+  { level: 1, code: "EngL1-Day1", title: "EngL1 Day 1｜早上起床（9 字）" },
+  { level: 2, code: "EngL1-Day2", title: "EngL1 Day 2｜客廳與家人（15 字）" },
+  { level: 3, code: "EngL1-Day3", title: "EngL1 Day 3｜廚房與水果（15 字）" },
+  { level: 4, code: "EngL1-Day4", title: "EngL1 Day 4｜浴室與清潔（11 字）" },
+  { level: 5, code: "EngL1-Day5", title: "EngL1 Day 5｜晚上睡覺（13 字）" },
+  { level: 6, code: "EngL2",      title: "EngL2｜進階日常對話四維闖關" }
+];
+
+/**
+ * 【第一次設定請執行此函式】
+ * 自動在你的 Google 雲端硬碟建立學習紀錄試算表，並在下方執行紀錄印出試算表網址。
+ */
+function 初始化建立學習紀錄表() {
+  const ss = getOrCreateSpreadsheet();
+  Logger.log("✅ 學習紀錄試算表已就緒！");
+  Logger.log("📄 試算表名稱：" + ss.getName());
+  Logger.log("🔗 試算表網址：" + ss.getUrl());
+  return ss.getUrl();
+}
+
+/**
+ * GET API：供前端讀取所有學生名單與各自目前的解鎖單元狀態
+ */
 function doGet(e) {
-  const pageMap = {
-    EngL1: "EngL1",
-    EngL2: "EngL2"
+  try {
+    const action = (e && e.parameter && e.parameter.action) ? e.parameter.action : "status";
+    const ss = getOrCreateSpreadsheet();
+
+    if (action === "status" || action === "students") {
+      const students = readAllStudentsStatus(ss);
+      return jsonResponse({
+        ok: true,
+        serverDate: getTodayYMD(),
+        units: UNIT_CATALOG,
+        students: students
+      });
+    }
+
+    return jsonResponse({ ok: true, message: "KidsEnglishLearning GAS API is running.", serverDate: getTodayYMD() });
+  } catch (err) {
+    return jsonResponse({ ok: false, error: String(err && err.message ? err.message : err) });
+  }
+}
+
+/**
+ * POST API：供前端上傳闖關完成或測驗成績（使用 text/plain JSON 避免 CORS 預檢阻擋）
+ */
+function doPost(e) {
+  const lock = LockService.getScriptLock();
+  try {
+    lock.waitLock(10000);
+    const raw = (e && e.postData && e.postData.contents) ? e.postData.contents : "{}";
+    const payload = JSON.parse(raw);
+
+    const studentName = String(payload.studentName || "").trim();
+    if (!studentName) {
+      return jsonResponse({ ok: false, error: "缺少學生姓名（studentName）" });
+    }
+
+    const ss = getOrCreateSpreadsheet();
+    const settingSheet = ss.getSheetByName("學生設定");
+    const logSheet = ss.getSheetByName("學習紀錄明細");
+    const today = getTodayYMD();
+    const nowStr = Utilities.formatDate(new Date(), TIMEZONE, "yyyy-MM-dd HH:mm:ss");
+
+    // 尋找學生設定列
+    const values = settingSheet.getDataRange().getValues();
+    let rowIdx = -1;
+    for (let i = 1; i < values.length; i++) {
+      if (String(values[i][0] || "").trim() === studentName) {
+        rowIdx = i;
+        break;
+      }
+    }
+
+    if (rowIdx === -1) {
+      return jsonResponse({ ok: false, error: "在「學生設定」找不到學生：" + studentName });
+    }
+
+    const row = values[rowIdx];
+    const currentStatus = buildStudentStatusFromRow(row, today);
+    const eventType = String(payload.eventType || "practice"); // "complete_unit" | "quiz_record"
+    const unitLevel = Number(payload.unitLevel || 0);
+    const unitTitle = String(payload.unitTitle || getUnitTitle(unitLevel));
+    const detailText = String(payload.detail || "");
+    const speechScore = payload.speechAccuracy != null && payload.speechAccuracy !== ""
+      ? (Math.round(Number(payload.speechAccuracy)) + "%")
+      : "-";
+
+    let progressNote = "維持關卡 " + currentStatus.completedLevel;
+
+    if (eventType === "complete_unit" && unitLevel >= 1 && unitLevel <= 6) {
+      // 後端二次驗證：防止前端繞過鎖定提早完成未解鎖的單元
+      if (unitLevel > currentStatus.unlockedLevel) {
+        return jsonResponse({
+          ok: false,
+          error: "此單元（關卡 " + unitLevel + "）尚未解鎖，無法提早計入完成紀錄。",
+          student: currentStatus
+        });
+      }
+
+      if (unitLevel > currentStatus.completedLevel) {
+        // 必須依序過關（unitLevel === completedLevel + 1）
+        const newLevel = currentStatus.completedLevel + 1;
+        settingSheet.getRange(rowIdx + 1, 3).setValue(newLevel); // C欄：已完成最高關卡
+        settingSheet.getRange(rowIdx + 1, 4).setValue(today);    // D欄：最後過關日期
+        progressNote = "🎉 晉升完成關卡 " + currentStatus.completedLevel + " ➔ " + newLevel;
+      } else {
+        progressNote = "複習完成（已完成最高關卡 " + currentStatus.completedLevel + "）";
+      }
+    } else if (eventType === "quiz_record") {
+      progressNote = "單字測驗練習";
+    }
+
+    // 寫入學習紀錄明細
+    logSheet.appendRow([
+      nowStr,
+      studentName,
+      unitTitle,
+      eventType === "complete_unit" ? "🏆 單元四維闖關完成" : "🎲 聽音選詞測驗",
+      detailText,
+      speechScore,
+      progressNote
+    ]);
+
+    // 重新讀取更新後的全部學生狀態回傳前端
+    SpreadsheetApp.flush();
+    const updatedStudents = readAllStudentsStatus(ss);
+    const updatedMe = updatedStudents.find(s => s.name === studentName) || null;
+
+    return jsonResponse({
+      ok: true,
+      serverDate: today,
+      student: updatedMe,
+      students: updatedStudents
+    });
+  } catch (err) {
+    return jsonResponse({ ok: false, error: String(err && err.message ? err.message : err) });
+  } finally {
+    try { lock.releaseLock(); } catch (e) {}
+  }
+}
+
+// ================= 內部輔助與試算表初始化 =================
+
+function getOrCreateSpreadsheet() {
+  const props = PropertiesService.getScriptProperties();
+  const savedId = props.getProperty(PROP_SHEET_ID);
+  let ss = null;
+
+  if (savedId) {
+    try {
+      ss = SpreadsheetApp.openById(savedId);
+    } catch (e) {
+      ss = null;
+    }
+  }
+
+  if (!ss) {
+    ss = SpreadsheetApp.create("📘 兒童英文學習進度與紀錄表（KidsEnglishLearning）");
+    props.setProperty(PROP_SHEET_ID, ss.getId());
+  }
+
+  ensureSheetsInitialized(ss);
+  return ss;
+}
+
+function ensureSheetsInitialized(ss) {
+  const today = getTodayYMD();
+
+  // 1. 學生設定工作表
+  let settingSheet = ss.getSheetByName("學生設定");
+  if (!settingSheet) {
+    settingSheet = ss.getSheets()[0];
+    settingSheet.setName("學生設定");
+    settingSheet.clear();
+    const headers = [
+      "學生姓名",
+      "開始日期 (YYYY-MM-DD)",
+      "已完成最高關卡 (0~6)",
+      "最後過關日期",
+      "每日限過一關 (是/否)",
+      "備註說明"
+    ];
+    settingSheet.getRange(1, 1, 1, headers.length).setValues([headers]);
+    settingSheet.getRange(1, 1, 1, headers.length)
+      .setBackground("#2563eb")
+      .setFontColor("#ffffff")
+      .setFontWeight("bold");
+    settingSheet.setFrozenRows(1);
+
+    const sampleRows = [
+      ["孩子1", today, 0, "", "是", "請直接改為孩子姓名與開始日期；可往下新增更多列"],
+      ["孩子2", today, 0, "", "是", "關卡 1~5 為 EngL1 Day1~5，關卡 6 為 EngL2"]
+    ];
+    settingSheet.getRange(2, 1, sampleRows.length, headers.length).setValues(sampleRows);
+    // 強制將日期欄位格式設為純文字 yyyy-mm-dd 方便閱讀與編輯
+    settingSheet.getRange("B2:B50").setNumberFormat("yyyy-mm-dd");
+    settingSheet.getRange("D2:D50").setNumberFormat("yyyy-mm-dd");
+    settingSheet.autoResizeColumns(1, headers.length);
+  }
+
+  // 2. 學習紀錄明細工作表
+  let logSheet = ss.getSheetByName("學習紀錄明細");
+  if (!logSheet) {
+    logSheet = ss.insertSheet("學習紀錄明細");
+    const logHeaders = [
+      "紀錄時間",
+      "學生姓名",
+      "學習單元",
+      "紀錄類型",
+      "學習結果 / 分數",
+      "口說平均準確度",
+      "解鎖進度變化"
+    ];
+    logSheet.getRange(1, 1, 1, logHeaders.length).setValues([logHeaders]);
+    logSheet.getRange(1, 1, 1, logHeaders.length)
+      .setBackground("#16a34a")
+      .setFontColor("#ffffff")
+      .setFontWeight("bold");
+    logSheet.setFrozenRows(1);
+    logSheet.autoResizeColumns(1, logHeaders.length);
+  }
+
+  // 3. 使用說明與單元表
+  let infoSheet = ss.getSheetByName("使用說明與單元表");
+  if (!infoSheet) {
+    infoSheet = ss.insertSheet("使用說明與單元表");
+    const rows = [
+      ["📌 家長設定說明", "內容"],
+      ["1. 如何新增或修改學生？", "在「學生設定」分頁直接修改「學生姓名」與「開始日期 (YYYY-MM-DD)」，有幾位孩子就填幾列。"],
+      ["2. 不能提早學習如何運作？", "系統採用雙重把關：① 日期必須到達（從開始日期算起第 N 天） ② 前一關必須完成故事四維闖關，才會開放下一關。"],
+      ["3. 什麼是「每日限過一關」？", "設為「是」時，就算落後進度，一天最多也只能推進一關（當天可無限複習已解鎖單元）；若想讓孩子補課追到當日應有進度，可改為「否」。"],
+      ["4. 如何手動幫孩子跳關或重置？", "直接修改「學生設定」裡的「已完成最高關卡 (0~6)」數字即可（0 = 尚未完成任何關卡，5 = 已完成 EngL1 全部五天）。"],
+      ["", ""],
+      ["📚 關卡編號對照表", "單元名稱"]
+    ];
+    UNIT_CATALOG.forEach(u => {
+      rows.push(["關卡 " + u.level, u.title]);
+    });
+    infoSheet.getRange(1, 1, rows.length, 2).setValues(rows);
+    infoSheet.getRange(1, 1, 1, 2).setBackground("#0f172a").setFontColor("#ffffff").setFontWeight("bold");
+    infoSheet.getRange(7, 1, 1, 2).setBackground("#334155").setFontColor("#ffffff").setFontWeight("bold");
+    infoSheet.autoResizeColumns(1, 2);
+  }
+}
+
+function readAllStudentsStatus(ss) {
+  const settingSheet = ss.getSheetByName("學生設定");
+  const values = settingSheet.getDataRange().getValues();
+  const today = getTodayYMD();
+  const list = [];
+
+  for (let i = 1; i < values.length; i++) {
+    const name = String(values[i][0] || "").trim();
+    if (!name) continue;
+    list.push(buildStudentStatusFromRow(values[i], today));
+  }
+  return list;
+}
+
+function buildStudentStatusFromRow(row, today) {
+  const name = String(row[0] || "").trim();
+  const startDate = normalizeDateCell(row[1]) || today;
+  const rawCompleted = parseInt(row[2], 10);
+  const completedLevel = isNaN(rawCompleted) ? 0 : Math.max(0, Math.min(6, rawCompleted));
+  const lastPassDate = normalizeDateCell(row[3]);
+  const onePerDayText = String(row[4] == null ? "是" : row[4]).trim().toLowerCase();
+  const oneUnitPerDay = !(onePerDayText === "否" || onePerDayText === "no" || onePerDayText === "false" || onePerDayText === "n");
+
+  // 計算今天是開始日期後的第幾天（開始當天 = 1；開始前 <= 0）
+  const calendarDay = diffDaysYMD(startDate, today) + 1;
+
+  let unlockedLevel = 0;
+  let globalBanner = "";
+
+  if (calendarDay <= 0) {
+    unlockedLevel = 0;
+    globalBanner = "⏳ 尚未到達開始學習日期（" + startDate + "），目前所有單元皆未開放喔！";
+  } else {
+    const dateCap = Math.min(6, calendarDay);
+    let progressCap = Math.min(6, completedLevel + 1);
+
+    // 若啟用「每日限過一關」，且今天已經過了一關，今天上限鎖定在剛完成的關卡（可複習，不可同一天再往下一關衝）
+    const passedToday = (oneUnitPerDay && lastPassDate === today && completedLevel >= 1);
+    if (passedToday) {
+      progressCap = Math.min(6, completedLevel);
+    }
+
+    unlockedLevel = Math.min(dateCap, progressCap);
+
+    if (completedLevel >= 6) {
+      globalBanner = "🏆 太棒了！已完成全部 6 個單元，所有課程皆可自由複習！";
+    } else if (passedToday) {
+      globalBanner = "🎉 今日闖關任務已完成！你可以複習已解鎖的單字與故事，下一關將於明天開放！";
+    } else {
+      globalBanner = "📅 開始日期：" + startDate + "（第 " + calendarDay + " 天）｜目前開放至：" + getUnitTitle(unlockedLevel);
+    }
+  }
+
+  // 為每個關卡 1..6 產生清楚的鎖定原因提示
+  const unitLocks = {};
+  for (let lv = 1; lv <= 6; lv++) {
+    if (lv <= unlockedLevel) {
+      unitLocks[lv] = { unlocked: true, completed: lv <= completedLevel, reason: "" };
+    } else {
+      const scheduledDate = addDaysYMD(startDate, lv - 1);
+      let reason = "";
+      if (calendarDay <= 0) {
+        reason = "🔒 尚未到開始日期（" + startDate + " 才開始學習喔！）";
+      } else if (calendarDay < lv) {
+        reason = "🔒 還沒到開放日期喔！預計 " + scheduledDate + "（且完成前一關後）開放，不能提早學習！";
+      } else if (oneUnitPerDay && lastPassDate === today && completedLevel === lv - 1) {
+        reason = "🎉 今天已經完成一關囉！請先複習今日單字，下一關明天自動解鎖！";
+      } else if (completedLevel < lv - 1) {
+        reason = "🔒 請先完成「" + getUnitTitle(lv - 1) + "」的故事四維闖關，才能解鎖這一關！";
+      } else {
+        reason = "🔒 尚未解鎖（預計開放日：" + scheduledDate + "）";
+      }
+      unitLocks[lv] = { unlocked: false, completed: false, scheduledDate: scheduledDate, reason: reason };
+    }
+  }
+
+  return {
+    name: name,
+    startDate: startDate,
+    today: today,
+    calendarDay: calendarDay,
+    completedLevel: completedLevel,
+    unlockedLevel: unlockedLevel,
+    lastPassDate: lastPassDate,
+    oneUnitPerDay: oneUnitPerDay,
+    banner: globalBanner,
+    unitLocks: unitLocks
   };
+}
 
-  const requested = e && e.parameter && e.parameter.page ? e.parameter.page : "EngL1";
-  const targetFile = pageMap[requested] || "EngL1";
-  const baseUrl = ScriptApp.getService().getUrl();
+function getUnitTitle(level) {
+  const found = UNIT_CATALOG.find(u => u.level === level);
+  return found ? found.title : ("關卡 " + level);
+}
 
-  const template = HtmlService.createTemplateFromFile(targetFile);
-  template.baseUrl = baseUrl;
-  template.currentPage = targetFile;
+function getTodayYMD() {
+  return Utilities.formatDate(new Date(), TIMEZONE, "yyyy-MM-dd");
+}
 
-  return template
-    .evaluate()
-    .setTitle("聽說讀寫四維英文訓練")
-    .addMetaTag("viewport", "width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no");
+function normalizeDateCell(val) {
+  if (!val) return "";
+  if (Object.prototype.toString.call(val) === "[object Date]" && !isNaN(val.getTime())) {
+    return Utilities.formatDate(val, TIMEZONE, "yyyy-MM-dd");
+  }
+  const str = String(val).trim().replace(/\//g, "-");
+  const m = str.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+  if (m) {
+    const yyyy = m[1];
+    const mm = ("0" + parseInt(m[2], 10)).slice(-2);
+    const dd = ("0" + parseInt(m[3], 10)).slice(-2);
+    return yyyy + "-" + mm + "-" + dd;
+  }
+  return "";
+}
+
+function parseYMDToUTC(ymd) {
+  const parts = String(ymd).split("-").map(Number);
+  return Date.UTC(parts[0], (parts[1] || 1) - 1, parts[2] || 1);
+}
+
+function diffDaysYMD(startYmd, endYmd) {
+  const msPerDay = 24 * 60 * 60 * 1000;
+  return Math.floor((parseYMDToUTC(endYmd) - parseYMDToUTC(startYmd)) / msPerDay);
+}
+
+function addDaysYMD(startYmd, addDays) {
+  const msPerDay = 24 * 60 * 60 * 1000;
+  const targetUtc = new Date(parseYMDToUTC(startYmd) + addDays * msPerDay);
+  const yyyy = targetUtc.getUTCFullYear();
+  const mm = ("0" + (targetUtc.getUTCMonth() + 1)).slice(-2);
+  const dd = ("0" + targetUtc.getUTCDate()).slice(-2);
+  return yyyy + "-" + mm + "-" + dd;
+}
+
+function jsonResponse(obj) {
+  return ContentService
+    .createTextOutput(JSON.stringify(obj))
+    .setMimeType(ContentService.MimeType.JSON);
 }
