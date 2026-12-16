@@ -1,15 +1,16 @@
 /**
  * ============================================================================
- * 兒童英文學習進度控制與雲端紀錄模組（共用前端模組）
- * - 支援多位學習者切換（記憶於本機 localStorage，免登入 Google）
- * - 依據 Google 試算表「開始日期」與「前一關完成度」鎖定未開放單元，防止提早學習
- * - 過關與測驗完成時自動透過 CORS-safe POST (text/plain JSON) 回寫至 Google 試算表
+ * 兒童英文學習進度控制、帳號登入註冊與管理者解鎖模組（共用前端模組）
+ * - 右上角小勾勾：打勾輸入 10010227 解鎖所有鎖定功能並切換為管理者，顯示「清除資料」可刪除所選使用者
+ * - 第一次登入：可建立（Create）使用者與密碼並記錄至 Google 試算表與本機；之後自動記住原使用者，亦可隨時切換使用者
  * ============================================================================
  */
 (function () {
-  const LS_STUDENT_KEY = "kids_eng_selected_student";
-  const LS_CACHE_KEY = "kids_eng_students_cache_v1";
+  const ADMIN_PIN = "10010227";
+  const LS_AUTH_USER_KEY = "kids_eng_auth_user_v2";
+  const LS_CACHE_KEY = "kids_eng_students_cache_v2";
   const LS_OVERRIDE_URL_KEY = "kids_eng_gas_api_url";
+  const SS_ADMIN_KEY = "kids_eng_admin_unlocked";
 
   let currentPage = "EngL1"; // "EngL1" | "EngL2"
   let onStateUpdateCb = null;
@@ -17,6 +18,9 @@
   let currentStudent = null;
   let speechScores = [];
   let isSyncing = false;
+  let isAdminMode = false;
+  let authModalTab = "login"; // "login" | "create"
+  let selectedLoginCandidate = "";
   let toastTimer = null;
 
   function getApiUrl() {
@@ -29,14 +33,82 @@
     }
   }
 
+  function loadAdminSession() {
+    try {
+      return sessionStorage.getItem(SS_ADMIN_KEY) === "1";
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function saveAdminSession(active) {
+    try {
+      if (active) sessionStorage.setItem(SS_ADMIN_KEY, "1");
+      else sessionStorage.removeItem(SS_ADMIN_KEY);
+    } catch (e) {}
+  }
+
+  function getRememberedUser() {
+    try {
+      const raw = localStorage.getItem(LS_AUTH_USER_KEY);
+      if (!raw) return "";
+      const parsed = JSON.parse(raw);
+      return (parsed && parsed.name) ? String(parsed.name).trim() : "";
+    } catch (e) {
+      return "";
+    }
+  }
+
+  function setRememberedUser(name) {
+    try {
+      if (name) {
+        localStorage.setItem(LS_AUTH_USER_KEY, JSON.stringify({ name: name, ts: Date.now() }));
+      } else {
+        localStorage.removeItem(LS_AUTH_USER_KEY);
+      }
+    } catch (e) {}
+  }
+
+  function saveStudentsCache(serverDate, students) {
+    try {
+      localStorage.setItem(LS_CACHE_KEY, JSON.stringify({ serverDate, students, ts: Date.now() }));
+    } catch (e) {}
+  }
+
+  function loadStudentsCache() {
+    try {
+      const raw = localStorage.getItem(LS_CACHE_KEY);
+      return raw ? JSON.parse(raw) : null;
+    } catch (e) {
+      return null;
+    }
+  }
+
   function injectStyles() {
     if (document.getElementById("lt-styles")) return;
     const style = document.createElement("style");
     style.id = "lt-styles";
     style.textContent = `
+      /* 右上角小小管理者勾勾 */
+      .lt-admin-corner {
+        position: fixed; top: 8px; right: 10px; z-index: 10005;
+        display: inline-flex; align-items: center; justify-content: center;
+        background: rgba(255, 255, 255, 0.75); border: 1px solid #cbd5e1;
+        border-radius: 6px; padding: 3px 5px; cursor: pointer;
+        opacity: 0.45; transition: opacity 0.2s, box-shadow 0.2s, background 0.2s;
+      }
+      .lt-admin-corner:hover, .lt-admin-corner.active {
+        opacity: 1; background: #fffbeb; border-color: #f59e0b;
+        box-shadow: 0 2px 8px rgba(245, 158, 11, 0.25);
+      }
+      .lt-admin-corner input[type="checkbox"] {
+        width: 15px; height: 15px; margin: 0; cursor: pointer; accent-color: #d97706;
+      }
+
+      /* 頂部使用者狀態列 */
       .lt-bar {
         background: #ffffff; border: 1.5px solid #bfdbfe; border-radius: 14px;
-        padding: 10px 12px; margin-bottom: 12px; box-shadow: 0 2px 8px rgba(37, 99, 235, 0.06);
+        padding: 10px 12px; margin-bottom: 10px; box-shadow: 0 2px 8px rgba(37, 99, 235, 0.06);
       }
       .lt-bar-top {
         display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap;
@@ -45,7 +117,7 @@
         display: inline-flex; align-items: center; gap: 6px; font-weight: 800;
         color: #1e3a8a; font-size: 0.92rem;
       }
-      .lt-actions { display: flex; gap: 6px; align-items: center; }
+      .lt-actions { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
       .lt-mini-btn {
         border: 1px solid #cbd5e1; background: #f8fafc; color: #334155;
         border-radius: 8px; padding: 5px 9px; font-size: 0.78rem; font-weight: 700; cursor: pointer;
@@ -55,40 +127,98 @@
         margin-top: 6px; font-size: 0.8rem; color: #1d4ed8; background: #eff6ff;
         padding: 6px 9px; border-radius: 8px; line-height: 1.45; font-weight: 600;
       }
+
+      /* 管理者控制列（打勾解鎖後出現） */
+      .lt-admin-bar {
+        background: #fffbeb; border: 1.5px solid #f59e0b; border-radius: 14px;
+        padding: 10px 12px; margin-bottom: 12px; box-shadow: 0 2px 10px rgba(245, 158, 11, 0.12);
+      }
+      .lt-admin-bar.hidden { display: none !important; }
+      .lt-admin-head {
+        display: flex; justify-content: space-between; align-items: center;
+        gap: 8px; flex-wrap: wrap; margin-bottom: 8px;
+      }
+      .lt-admin-badge {
+        font-size: 0.85rem; font-weight: 800; color: #b45309;
+      }
+      .lt-admin-controls {
+        display: flex; gap: 8px; align-items: center; flex-wrap: wrap;
+      }
+      .lt-admin-select {
+        flex: 1; min-width: 130px; padding: 7px 10px; border-radius: 8px;
+        border: 1.5px solid #fcd34d; background: #ffffff; font-size: 0.88rem;
+        font-weight: 700; color: #1e293b;
+      }
+      .lt-btn-danger {
+        border: none; background: #dc2626; color: #ffffff; border-radius: 8px;
+        padding: 7px 12px; font-size: 0.84rem; font-weight: 800; cursor: pointer;
+      }
+      .lt-btn-danger:hover { background: #b91c1c; }
+
+      /* 頁面防護卡 */
       .lt-guard-card {
         background: #ffffff; border: 2px dashed #f59e0b; border-radius: 16px;
         padding: 24px 18px; text-align: center; margin-bottom: 14px;
         box-shadow: 0 4px 14px rgba(0, 0, 0, 0.05);
       }
-      .lt-guard-icon { font-size: 2.4rem; margin-bottom: 8px; }
+      .lt-guard-card.hidden { display: none !important; }
+      .lt-guard-icon { font-size: 2.3rem; margin-bottom: 8px; }
       .lt-guard-title { font-size: 1.12rem; font-weight: 800; color: #1e293b; margin-bottom: 8px; }
-      .lt-guard-desc { font-size: 0.92rem; color: #475569; line-height: 1.6; margin-bottom: 16px; }
+      .lt-guard-desc { font-size: 0.9rem; color: #475569; line-height: 1.6; margin-bottom: 16px; }
+
+      /* 彈窗 Modal */
       .lt-modal-backdrop {
-        position: fixed; inset: 0; background: rgba(15, 23, 42, 0.55);
-        display: flex; align-items: center; justify-content: center; padding: 16px; z-index: 9999;
+        position: fixed; inset: 0; background: rgba(15, 23, 42, 0.58);
+        display: flex; align-items: center; justify-content: center; padding: 16px; z-index: 10000;
       }
       .lt-modal-backdrop.hidden { display: none !important; }
       .lt-modal {
-        background: #ffffff; border-radius: 18px; padding: 22px 18px; width: 100%; max-width: 400px;
-        box-shadow: 0 12px 32px rgba(0, 0, 0, 0.2); text-align: center;
+        background: #ffffff; border-radius: 18px; padding: 20px 18px; width: 100%; max-width: 400px;
+        box-shadow: 0 12px 32px rgba(0, 0, 0, 0.22); text-align: center; max-height: 90vh; overflow-y: auto;
       }
-      .lt-student-grid {
-        display: flex; flex-direction: column; gap: 10px; margin-top: 14px;
+      .lt-auth-tabs {
+        display: grid; grid-template-columns: 1fr 1fr; gap: 6px;
+        background: #f1f5f9; padding: 4px; border-radius: 10px; margin-bottom: 14px;
       }
-      .lt-student-btn {
-        width: 100%; padding: 13px 14px; border-radius: 12px; border: 2px solid #bfdbfe;
-        background: #eff6ff; color: #1d4ed8; font-size: 1rem; font-weight: 800;
+      .lt-auth-tab {
+        border: none; border-radius: 8px; padding: 8px 6px; font-size: 0.86rem;
+        font-weight: 800; cursor: pointer; background: transparent; color: #64748b;
+      }
+      .lt-auth-tab.active {
+        background: #ffffff; color: #2563eb; box-shadow: 0 1px 4px rgba(0,0,0,0.08);
+      }
+      .lt-input {
+        width: 100%; padding: 11px 12px; border-radius: 10px; border: 1.5px solid #cbd5e1;
+        font-size: 0.96rem; margin-bottom: 10px; outline: none; box-sizing: border-box;
+      }
+      .lt-input:focus { border-color: #2563eb; }
+      .lt-user-list {
+        display: flex; flex-direction: column; gap: 7px; margin-bottom: 12px;
+        max-height: 180px; overflow-y: auto; text-align: left;
+      }
+      .lt-user-item {
+        width: 100%; padding: 10px 12px; border-radius: 10px; border: 1.5px solid #e2e8f0;
+        background: #f8fafc; color: #1e293b; font-size: 0.94rem; font-weight: 700;
         cursor: pointer; display: flex; justify-content: space-between; align-items: center;
       }
-      .lt-student-btn:hover { background: #dbeafe; border-color: #2563eb; }
-      .lt-student-meta { font-size: 0.78rem; font-weight: 600; color: #475569; }
+      .lt-user-item.selected {
+        border-color: #2563eb; background: #eff6ff; color: #1d4ed8;
+      }
+      .lt-student-meta { font-size: 0.76rem; font-weight: 600; color: #64748b; }
+      .lt-err-text {
+        color: #dc2626; font-size: 0.84rem; font-weight: 700; margin-bottom: 10px; min-height: 18px;
+      }
+
+      /* 浮動提示 Toast */
       .lt-toast {
         position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%);
         background: #0f172a; color: #ffffff; padding: 11px 16px; border-radius: 12px;
         font-size: 0.88rem; font-weight: 700; box-shadow: 0 8px 24px rgba(0,0,0,0.22);
-        z-index: 10000; max-width: 92vw; text-align: center; line-height: 1.45;
+        z-index: 10010; max-width: 92vw; text-align: center; line-height: 1.45;
       }
       .lt-toast.hidden { display: none !important; }
+
+      /* 天數鎖定與完成樣式 */
       .day-btn.locked {
         background: #f1f5f9 !important; color: #94a3b8 !important;
         border-color: #e2e8f0 !important; opacity: 0.82;
@@ -106,10 +236,31 @@
   }
 
   function injectUIContainers() {
+    // 0. 右上角小小勾勾
+    if (!document.getElementById("lt-admin-corner")) {
+      const corner = document.createElement("label");
+      corner.id = "lt-admin-corner";
+      corner.className = "lt-admin-corner" + (isAdminMode ? " active" : "");
+      corner.title = "管理者模式";
+      corner.innerHTML = `<input type="checkbox" id="lt-admin-checkbox" ${isAdminMode ? "checked" : ""} />`;
+      document.body.appendChild(corner);
+
+      const cb = corner.querySelector("#lt-admin-checkbox");
+      cb.addEventListener("change", function () {
+        if (cb.checked) {
+          // 先維持未勾選，跳出密碼視窗驗證 10010227
+          cb.checked = false;
+          openAdminPasswordModal();
+        } else {
+          exitAdminMode();
+        }
+      });
+    }
+
     const appContainer = document.querySelector(".app-container");
     if (!appContainer) return;
 
-    // 1. 頂部學習者狀態列（插在 header 之後或第一個元素之後）
+    // 1. 頂部學習者狀態列
     if (!document.getElementById("lt-status-bar")) {
       const bar = document.createElement("div");
       bar.id = "lt-status-bar";
@@ -117,12 +268,13 @@
       bar.innerHTML = `
         <div class="lt-bar-top">
           <div class="lt-user-chip">
-            <span>👤 學習者：</span>
+            <span>👤 使用者：</span>
             <span id="lt-student-name">載入中...</span>
           </div>
           <div class="lt-actions">
-            <button type="button" class="lt-mini-btn" onclick="LearningTracker.openStudentPicker()">🔄 切換學習者</button>
-            <button type="button" class="lt-mini-btn" id="lt-sync-btn" onclick="LearningTracker.refreshStatus(true)">☁️ 同步進度</button>
+            <button type="button" class="lt-mini-btn" onclick="LearningTracker.openAuthModal('login')">🔄 切換使用者</button>
+            <button type="button" class="lt-mini-btn" onclick="LearningTracker.openAuthModal('create')">➕ 新增帳號</button>
+            <button type="button" class="lt-mini-btn" id="lt-sync-btn" onclick="LearningTracker.refreshStatus(true)">☁️ 同步</button>
           </div>
         </div>
         <div class="lt-banner" id="lt-schedule-banner">⏳ 正在連線讀取學習紀錄表與開放單元...</div>
@@ -135,7 +287,30 @@
       }
     }
 
-    // 2. 頁面未解鎖防護卡
+    // 2. 管理者功能列（打勾輸入 10010227 後顯示「清除資料」）
+    if (!document.getElementById("lt-admin-bar")) {
+      const adminBar = document.createElement("div");
+      adminBar.id = "lt-admin-bar";
+      adminBar.className = "lt-admin-bar hidden";
+      adminBar.innerHTML = `
+        <div class="lt-admin-head">
+          <span class="lt-admin-badge">🛠️ 管理者模式（已解開全部鎖定單元）</span>
+          <button type="button" class="lt-mini-btn" onclick="LearningTracker.exitAdminMode()">退出管理者</button>
+        </div>
+        <div class="lt-admin-controls">
+          <select id="lt-admin-user-select" class="lt-admin-select"></select>
+          <button type="button" class="lt-btn-danger" onclick="LearningTracker.openClearDataModal()">🗑️ 清除資料</button>
+        </div>
+      `;
+      const statusBar = document.getElementById("lt-status-bar");
+      if (statusBar && statusBar.parentNode) {
+        statusBar.parentNode.insertBefore(adminBar, statusBar.nextSibling);
+      } else {
+        appContainer.prepend(adminBar);
+      }
+    }
+
+    // 3. 頁面未解鎖防護卡
     if (!document.getElementById("lt-page-guard")) {
       const guard = document.createElement("div");
       guard.id = "lt-page-guard";
@@ -154,23 +329,96 @@
       }
     }
 
-    // 3. 選擇學習者 Modal
-    if (!document.getElementById("lt-picker-backdrop")) {
+    // 4. 使用者登入／建立新帳號 Modal
+    if (!document.getElementById("lt-auth-backdrop")) {
       const backdrop = document.createElement("div");
-      backdrop.id = "lt-picker-backdrop";
+      backdrop.id = "lt-auth-backdrop";
       backdrop.className = "lt-modal-backdrop hidden";
       backdrop.innerHTML = `
         <div class="lt-modal">
-          <div style="font-size: 1.8rem; margin-bottom: 4px;">👋</div>
-          <div style="font-size: 1.15rem; font-weight: 800; color: #1e293b;">請問今天是誰要學習？</div>
-          <div style="font-size: 0.85rem; color: #64748b; margin-top: 4px;">選擇你的名字，系統會載入你的專屬進度喔！</div>
-          <div class="lt-student-grid" id="lt-student-grid"></div>
+          <div class="lt-auth-tabs">
+            <button type="button" class="lt-auth-tab active" id="lt-tab-login" onclick="LearningTracker.switchAuthTab('login')">🔑 選擇使用者登入</button>
+            <button type="button" class="lt-auth-tab" id="lt-tab-create" onclick="LearningTracker.switchAuthTab('create')">➕ 建立新使用者</button>
+          </div>
+
+          <div id="lt-pane-login">
+            <div style="font-size: 0.85rem; color: #64748b; margin-bottom: 8px;">點選你的名字並輸入密碼（登入後會自動記住你）：</div>
+            <div class="lt-user-list" id="lt-user-list"></div>
+            <input type="password" class="lt-input" id="lt-login-pwd" placeholder="請輸入你的密碼..." autocomplete="current-password" />
+            <div class="lt-err-text" id="lt-login-err"></div>
+            <button type="button" class="btn-primary" id="lt-btn-do-login" style="width: 100%; padding: 12px; border-radius: 10px; font-weight: 800;" onclick="LearningTracker.submitLogin()">🚀 登入開始學習</button>
+          </div>
+
+          <div id="lt-pane-create" class="hidden">
+            <div style="font-size: 0.85rem; color: #64748b; margin-bottom: 10px;">第一次使用請建立你的名稱與密碼，系統會自動記錄到學習表：</div>
+            <input type="text" class="lt-input" id="lt-create-name" placeholder="請輸入使用者名稱（例如：小明）" autocomplete="off" />
+            <input type="password" class="lt-input" id="lt-create-pwd" placeholder="請設定登入密碼" autocomplete="new-password" />
+            <div class="lt-err-text" id="lt-create-err"></div>
+            <button type="button" class="btn-success" id="lt-btn-do-create" style="width: 100%; padding: 12px; border-radius: 10px; font-weight: 800; background: #16a34a; color: #fff; border: none; cursor: pointer;" onclick="LearningTracker.submitCreateUser()">✅ 建立帳號並開始學習</button>
+          </div>
+
+          <button type="button" class="lt-mini-btn hidden" id="lt-auth-cancel-btn" style="width: 100%; margin-top: 10px; padding: 9px;" onclick="LearningTracker.closeAuthModal()">取消（繼續使用目前帳號）</button>
         </div>
       `;
       document.body.appendChild(backdrop);
+
+      document.getElementById("lt-login-pwd").addEventListener("keydown", (e) => {
+        if (e.key === "Enter") submitLogin();
+      });
+      document.getElementById("lt-create-pwd").addEventListener("keydown", (e) => {
+        if (e.key === "Enter") submitCreateUser();
+      });
     }
 
-    // 4. 浮動提示 Toast
+    // 5. 管理者密碼驗證 Modal
+    if (!document.getElementById("lt-admin-pwd-backdrop")) {
+      const adminModal = document.createElement("div");
+      adminModal.id = "lt-admin-pwd-backdrop";
+      adminModal.className = "lt-modal-backdrop hidden";
+      adminModal.style.zIndex = "10006";
+      adminModal.innerHTML = `
+        <div class="lt-modal" style="max-width: 340px;">
+          <div style="font-size: 1.8rem; margin-bottom: 4px;">🔐</div>
+          <div style="font-size: 1.08rem; font-weight: 800; color: #1e293b; margin-bottom: 6px;">管理者驗證</div>
+          <div style="font-size: 0.84rem; color: #64748b; margin-bottom: 12px;">請輸入管理者密碼以解開所有鎖定功能：</div>
+          <input type="password" class="lt-input" id="lt-admin-pwd-input" inputmode="numeric" placeholder="請輸入管理者密碼..." />
+          <div class="lt-err-text" id="lt-admin-pwd-err"></div>
+          <div style="display: flex; gap: 8px;">
+            <button type="button" class="lt-mini-btn" style="flex: 1; padding: 10px;" onclick="LearningTracker.closeAdminPasswordModal()">取消</button>
+            <button type="button" class="btn-primary" style="flex: 1; padding: 10px; border-radius: 8px; background: #d97706; color: #fff; border: none; font-weight: 800; cursor: pointer;" onclick="LearningTracker.confirmAdminPassword()">確認解鎖</button>
+          </div>
+        </div>
+      `;
+      document.body.appendChild(adminModal);
+
+      document.getElementById("lt-admin-pwd-input").addEventListener("keydown", (e) => {
+        if (e.key === "Enter") confirmAdminPassword();
+        if (e.key === "Escape") closeAdminPasswordModal();
+      });
+    }
+
+    // 6. 管理者清除資料確認 Modal
+    if (!document.getElementById("lt-clear-backdrop")) {
+      const clearModal = document.createElement("div");
+      clearModal.id = "lt-clear-backdrop";
+      clearModal.className = "lt-modal-backdrop hidden";
+      clearModal.style.zIndex = "10006";
+      clearModal.innerHTML = `
+        <div class="lt-modal" style="max-width: 380px;">
+          <div style="font-size: 1.9rem; margin-bottom: 4px;">🗑️</div>
+          <div style="font-size: 1.1rem; font-weight: 800; color: #1e293b; margin-bottom: 6px;">清除使用者資料</div>
+          <div style="font-size: 0.9rem; color: #475569; line-height: 1.5; margin-bottom: 14px;" id="lt-clear-target-desc"></div>
+          <div style="display: flex; flex-direction: column; gap: 8px;">
+            <button type="button" class="lt-btn-danger" id="lt-btn-delete-all" style="padding: 11px; font-size: 0.9rem;" onclick="LearningTracker.executeAdminClear('delete_user')">🗑️ 完整刪除此使用者（刪除帳號、密碼與所有紀錄）</button>
+            <button type="button" class="lt-mini-btn" id="lt-btn-reset-only" style="padding: 11px; font-size: 0.88rem; background: #fef3c7; color: #b45309; border-color: #fcd34d;" onclick="LearningTracker.executeAdminClear('reset_progress')">🧹 僅清除學習進度與紀錄（保留帳號與密碼）</button>
+            <button type="button" class="lt-mini-btn" style="padding: 10px;" onclick="LearningTracker.closeClearDataModal()">取消</button>
+          </div>
+        </div>
+      `;
+      document.body.appendChild(clearModal);
+    }
+
+    // 7. 浮動 Toast
     if (!document.getElementById("lt-toast")) {
       const toast = document.createElement("div");
       toast.id = "lt-toast";
@@ -190,35 +438,359 @@
     }, durationMs);
   }
 
-  function saveStudentsCache(serverDate, students) {
-    try {
-      localStorage.setItem(LS_CACHE_KEY, JSON.stringify({ serverDate, students, ts: Date.now() }));
-    } catch (e) {}
+  // ================= 管理者勾勾與清除資料 =================
+
+  function openAdminPasswordModal() {
+    const modal = document.getElementById("lt-admin-pwd-backdrop");
+    const input = document.getElementById("lt-admin-pwd-input");
+    const err = document.getElementById("lt-admin-pwd-err");
+    if (!modal || !input) return;
+    input.value = "";
+    if (err) err.textContent = "";
+    modal.classList.remove("hidden");
+    setTimeout(() => input.focus(), 60);
   }
 
-  function loadStudentsCache() {
-    try {
-      const raw = localStorage.getItem(LS_CACHE_KEY);
-      if (!raw) return null;
-      return JSON.parse(raw);
-    } catch (e) {
-      return null;
+  function closeAdminPasswordModal() {
+    const modal = document.getElementById("lt-admin-pwd-backdrop");
+    const cb = document.getElementById("lt-admin-checkbox");
+    if (modal) modal.classList.add("hidden");
+    if (cb) cb.checked = isAdminMode;
+  }
+
+  function confirmAdminPassword() {
+    const input = document.getElementById("lt-admin-pwd-input");
+    const err = document.getElementById("lt-admin-pwd-err");
+    const val = input ? input.value.trim() : "";
+    if (val !== ADMIN_PIN) {
+      if (err) err.textContent = "❌ 密碼錯誤，請重新輸入！";
+      if (input) input.select();
+      return;
+    }
+
+    isAdminMode = true;
+    saveAdminSession(true);
+    const modal = document.getElementById("lt-admin-pwd-backdrop");
+    if (modal) modal.classList.add("hidden");
+    closeAuthModal(true);
+    syncAdminBarUI();
+    renderTopBarAndGuard();
+    showToast("🛠️ 已進入管理者模式！所有鎖定單元已解開。");
+  }
+
+  function exitAdminMode() {
+    isAdminMode = false;
+    saveAdminSession(false);
+    syncAdminBarUI();
+    renderTopBarAndGuard();
+    if (!currentStudent && studentsList.length >= 0 && getApiUrl()) {
+      openAuthModal(studentsList.length > 0 ? "login" : "create");
+    }
+    showToast("🔒 已退出管理者模式，恢復一般學習排程管制。");
+  }
+
+  function syncAdminBarUI() {
+    const cb = document.getElementById("lt-admin-checkbox");
+    const corner = document.getElementById("lt-admin-corner");
+    const adminBar = document.getElementById("lt-admin-bar");
+    const selectEl = document.getElementById("lt-admin-user-select");
+
+    if (cb) cb.checked = isAdminMode;
+    if (corner) corner.classList.toggle("active", isAdminMode);
+    if (adminBar) adminBar.classList.toggle("hidden", !isAdminMode);
+
+    if (selectEl) {
+      const prevVal = selectEl.value;
+      selectEl.innerHTML = "";
+      if (!studentsList || studentsList.length === 0) {
+        const opt = document.createElement("option");
+        opt.value = "";
+        opt.textContent = "（目前尚無使用者資料）";
+        selectEl.appendChild(opt);
+      } else {
+        studentsList.forEach(st => {
+          const opt = document.createElement("option");
+          opt.value = st.name;
+          opt.textContent = `${st.name}（已完成 ${st.completedLevel}/6 關｜開始：${st.startDate}）`;
+          selectEl.appendChild(opt);
+        });
+        if (currentStudent && studentsList.some(s => s.name === currentStudent.name)) {
+          selectEl.value = currentStudent.name;
+        } else if (prevVal && studentsList.some(s => s.name === prevVal)) {
+          selectEl.value = prevVal;
+        }
+      }
     }
   }
 
-  function getSavedStudentName() {
+  function openClearDataModal() {
+    if (!isAdminMode) return;
+    const selectEl = document.getElementById("lt-admin-user-select");
+    const targetName = selectEl ? selectEl.value : "";
+    if (!targetName) {
+      showToast("⚠️ 目前沒有可清除的使用者資料！");
+      return;
+    }
+    const descEl = document.getElementById("lt-clear-target-desc");
+    if (descEl) {
+      descEl.innerHTML = `即將對所選使用者 <strong>「${escapeHtml(targetName)}」</strong> 執行清除，請選擇清除方式：`;
+    }
+    document.getElementById("lt-clear-backdrop").classList.remove("hidden");
+  }
+
+  function closeClearDataModal() {
+    const el = document.getElementById("lt-clear-backdrop");
+    if (el) el.classList.add("hidden");
+  }
+
+  async function executeAdminClear(mode) {
+    if (!isAdminMode) return;
+    const selectEl = document.getElementById("lt-admin-user-select");
+    const targetName = selectEl ? selectEl.value : "";
+    if (!targetName) return;
+
+    const btnDel = document.getElementById("lt-btn-delete-all");
+    const btnReset = document.getElementById("lt-btn-reset-only");
+    if (btnDel) btnDel.disabled = true;
+    if (btnReset) btnReset.disabled = true;
+
     try {
-      return (localStorage.getItem(LS_STUDENT_KEY) || "").trim();
-    } catch (e) {
-      return "";
+      showToast(`⏳ 正在清除「${targetName}」的資料...`, 4000);
+      const data = await rawPost({
+        action: "admin_clear_user",
+        adminPassword: ADMIN_PIN,
+        targetStudentName: targetName,
+        mode: mode
+      });
+
+      if (!data || !data.ok) {
+        throw new Error((data && data.error) || "清除失敗");
+      }
+
+      studentsList = Array.isArray(data.students) ? data.students : [];
+      saveStudentsCache(data.serverDate, studentsList);
+
+      if (mode === "delete_user") {
+        if (getRememberedUser() === targetName) {
+          setRememberedUser("");
+        }
+        if (currentStudent && currentStudent.name === targetName) {
+          currentStudent = studentsList.length > 0 ? studentsList[0] : null;
+          if (currentStudent) setRememberedUser(currentStudent.name);
+        }
+        showToast(`✅ 已完整刪除使用者「${targetName}」與所有學習紀錄！`, 4000);
+      } else {
+        if (currentStudent && currentStudent.name === targetName) {
+          currentStudent = studentsList.find(s => s.name === targetName) || null;
+        }
+        showToast(`✅ 已清除「${targetName}」的學習進度與紀錄（帳號已保留）！`, 4000);
+      }
+
+      closeClearDataModal();
+      syncAdminBarUI();
+      renderTopBarAndGuard();
+    } catch (err) {
+      showToast("❌ 清除失敗：" + (err.message || err), 4500);
+    } finally {
+      if (btnDel) btnDel.disabled = false;
+      if (btnReset) btnReset.disabled = false;
     }
   }
 
-  function setSavedStudentName(name) {
-    try {
-      localStorage.setItem(LS_STUDENT_KEY, name);
-    } catch (e) {}
+  // ================= 使用者登入／建立新帳號／切換使用者 =================
+
+  function openAuthModal(preferTab) {
+    const backdrop = document.getElementById("lt-auth-backdrop");
+    if (!backdrop) return;
+
+    const hasExisting = studentsList && studentsList.length > 0;
+    const tab = preferTab || (hasExisting ? "login" : "create");
+    switchAuthTab(tab);
+
+    // 若目前已有登入使用者或處於管理者模式，允許點擊取消關閉視窗
+    const cancelBtn = document.getElementById("lt-auth-cancel-btn");
+    if (cancelBtn) {
+      cancelBtn.classList.toggle("hidden", !(currentStudent || isAdminMode));
+    }
+
+    backdrop.classList.remove("hidden");
   }
+
+  function closeAuthModal(force) {
+    if (!force && !currentStudent && !isAdminMode) return;
+    const backdrop = document.getElementById("lt-auth-backdrop");
+    if (backdrop) backdrop.classList.add("hidden");
+  }
+
+  function switchAuthTab(tab) {
+    authModalTab = tab;
+    const isLogin = (tab === "login");
+    document.getElementById("lt-tab-login").classList.toggle("active", isLogin);
+    document.getElementById("lt-tab-create").classList.toggle("active", !isLogin);
+    document.getElementById("lt-pane-login").classList.toggle("hidden", !isLogin);
+    document.getElementById("lt-pane-create").classList.toggle("hidden", isLogin);
+
+    document.getElementById("lt-login-err").textContent = "";
+    document.getElementById("lt-create-err").textContent = "";
+
+    if (isLogin) {
+      renderAuthUserList();
+      document.getElementById("lt-login-pwd").value = "";
+    } else {
+      document.getElementById("lt-create-name").value = "";
+      document.getElementById("lt-create-pwd").value = "";
+      setTimeout(() => document.getElementById("lt-create-name").focus(), 60);
+    }
+  }
+
+  function renderAuthUserList() {
+    const box = document.getElementById("lt-user-list");
+    if (!box) return;
+    box.innerHTML = "";
+
+    if (!studentsList || studentsList.length === 0) {
+      box.innerHTML = `<div style="text-align: center; padding: 14px; color: #64748b; font-size: 0.88rem;">目前還沒有任何使用者，請點上方「➕ 建立新使用者」建立第一個帳號！</div>`;
+      selectedLoginCandidate = "";
+      return;
+    }
+
+    if (!selectedLoginCandidate || !studentsList.some(s => s.name === selectedLoginCandidate)) {
+      selectedLoginCandidate = currentStudent ? currentStudent.name : studentsList[0].name;
+    }
+
+    studentsList.forEach(st => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = `lt-user-item ${st.name === selectedLoginCandidate ? "selected" : ""}`;
+      const progressLabel = st.unlockedLevel <= 0
+        ? `⏳ ${st.startDate} 開始`
+        : (st.completedLevel >= 6 ? "🏆 全部完成" : `進度 ${st.completedLevel}/6 關`);
+      btn.innerHTML = `
+        <span>🎓 ${escapeHtml(st.name)}</span>
+        <span class="lt-student-meta">${progressLabel}</span>
+      `;
+      btn.onclick = () => {
+        selectedLoginCandidate = st.name;
+        renderAuthUserList();
+        document.getElementById("lt-login-pwd").focus();
+      };
+      box.appendChild(btn);
+    });
+  }
+
+  async function submitLogin() {
+    const errEl = document.getElementById("lt-login-err");
+    const pwdEl = document.getElementById("lt-login-pwd");
+    const btn = document.getElementById("lt-btn-do-login");
+
+    if (!selectedLoginCandidate) {
+      errEl.textContent = "請先建立或選擇一位使用者！";
+      return;
+    }
+
+    const candidateObj = studentsList.find(s => s.name === selectedLoginCandidate);
+    const pwd = pwdEl ? pwdEl.value.trim() : "";
+    if (candidateObj && candidateObj.hasPassword && !pwd) {
+      errEl.textContent = "請輸入密碼！";
+      pwdEl.focus();
+      return;
+    }
+
+    btn.disabled = true;
+    btn.textContent = "⏳ 驗證登入中...";
+    errEl.textContent = "";
+
+    try {
+      const data = await rawPost({
+        action: "login_user",
+        studentName: selectedLoginCandidate,
+        password: pwd
+      });
+
+      if (!data || !data.ok) {
+        errEl.textContent = (data && data.error) || "登入失敗，請檢查密碼！";
+        return;
+      }
+
+      studentsList = Array.isArray(data.students) ? data.students : studentsList;
+      saveStudentsCache(data.serverDate, studentsList);
+      currentStudent = data.student || studentsList.find(s => s.name === selectedLoginCandidate) || null;
+      speechScores = [];
+
+      if (currentStudent) {
+        setRememberedUser(currentStudent.name);
+      }
+
+      closeAuthModal(true);
+      syncAdminBarUI();
+      renderTopBarAndGuard();
+      showToast(`👋 歡迎回來，${currentStudent ? currentStudent.name : selectedLoginCandidate}！已記住你的登入狀態。`);
+    } catch (err) {
+      errEl.textContent = "連線失敗：" + (err.message || err);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "🚀 登入開始學習";
+    }
+  }
+
+  async function submitCreateUser() {
+    const nameEl = document.getElementById("lt-create-name");
+    const pwdEl = document.getElementById("lt-create-pwd");
+    const errEl = document.getElementById("lt-create-err");
+    const btn = document.getElementById("lt-btn-do-create");
+
+    const newName = nameEl ? nameEl.value.trim() : "";
+    const newPwd = pwdEl ? pwdEl.value.trim() : "";
+
+    if (!newName) {
+      errEl.textContent = "請輸入使用者名稱！";
+      nameEl.focus();
+      return;
+    }
+    if (!newPwd) {
+      errEl.textContent = "請設定登入密碼！";
+      pwdEl.focus();
+      return;
+    }
+
+    btn.disabled = true;
+    btn.textContent = "⏳ 正在建立並記錄帳號...";
+    errEl.textContent = "";
+
+    try {
+      const data = await rawPost({
+        action: "create_user",
+        studentName: newName,
+        password: newPwd
+      });
+
+      if (!data || !data.ok) {
+        errEl.textContent = (data && data.error) || "建立帳號失敗";
+        return;
+      }
+
+      studentsList = Array.isArray(data.students) ? data.students : [];
+      saveStudentsCache(data.serverDate, studentsList);
+      currentStudent = data.student || studentsList.find(s => s.name === newName) || null;
+      speechScores = [];
+
+      if (currentStudent) {
+        setRememberedUser(currentStudent.name);
+      }
+
+      closeAuthModal(true);
+      syncAdminBarUI();
+      renderTopBarAndGuard();
+      showToast(`🎉 帳號「${newName}」建立成功並已自動記住！開始 Day 1 學習吧！`, 4200);
+    } catch (err) {
+      errEl.textContent = "連線失敗：" + (err.message || err);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "✅ 建立帳號並開始學習";
+    }
+  }
+
+  // ================= 主畫面狀態渲染與同步 =================
 
   function renderTopBarAndGuard(errorMsg) {
     const nameEl = document.getElementById("lt-student-name");
@@ -230,8 +802,10 @@
     const guardDesc = document.getElementById("lt-guard-desc");
     const guardActions = document.getElementById("lt-guard-actions");
 
+    syncAdminBarUI();
+
     const apiUrl = getApiUrl();
-    if (!apiUrl) {
+    if (!apiUrl && !isAdminMode) {
       if (nameEl) nameEl.textContent = "尚未綁定試算表";
       if (bannerEl) bannerEl.textContent = "⚠️ 尚未設定 Google Apps Script 紀錄表網址（config.js）";
       if (mainEl) mainEl.classList.add("hidden");
@@ -239,8 +813,26 @@
         guardEl.classList.remove("hidden");
         guardIcon.textContent = "⚙️";
         guardTitle.textContent = "請先綁定學習紀錄表 API 網址";
-        guardDesc.innerHTML = "家長請先部署 Google Apps Script Web App，並將取得的 <code>https://script.google.com/macros/s/.../exec</code> 網址填入 <code>config.js</code>（或點下方按鈕直接貼上測試）。";
+        guardDesc.innerHTML = "請先部署 Google Apps Script Web App，並將 <code>/exec</code> 網址填入 <code>config.js</code>。";
         guardActions.innerHTML = `<button type="button" class="btn-primary" onclick="LearningTracker.promptApiUrl()">🔗 貼上 GAS Web App 網址</button>`;
+      }
+      return;
+    }
+
+    // 若處於管理者模式：無條件解開所有鎖定畫面！
+    if (isAdminMode) {
+      if (nameEl) {
+        nameEl.textContent = currentStudent
+          ? `${currentStudent.name}（🛠️ 管理者解鎖中）`
+          : "🛠️ 管理者模式（未選學生）";
+      }
+      if (bannerEl) {
+        bannerEl.textContent = "🛠️ 管理者模式啟用中：已解開所有日期與關卡限制，可自由瀏覽測試或清除使用者資料。";
+      }
+      if (guardEl) guardEl.classList.add("hidden");
+      if (mainEl) mainEl.classList.remove("hidden");
+      if (typeof onStateUpdateCb === "function") {
+        onStateUpdateCb(currentStudent);
       }
       return;
     }
@@ -253,7 +845,7 @@
         guardEl.classList.remove("hidden");
         guardIcon.textContent = "📡";
         guardTitle.textContent = "無法連線至學習紀錄表";
-        guardDesc.textContent = "為確保依開始日期學習、不提早跳關，請確認家長已在 Google Apps Script 點擊一次「初始化建立學習紀錄表」完成授權，並確認網路連線正常。（提示：" + errorMsg + "）";
+        guardDesc.textContent = "請確認網路連線正常，且家長已在 Google Apps Script 完成首次試算表授權與部署。（提示：" + errorMsg + "）";
         guardActions.innerHTML = `
           <button type="button" class="btn-primary" onclick="LearningTracker.refreshStatus(true)">🔄 重新連線同步</button>
           <button type="button" class="lt-mini-btn" style="padding: 10px 12px;" onclick="LearningTracker.promptApiUrl()">🔗 更換 API 網址</button>
@@ -263,17 +855,25 @@
     }
 
     if (!currentStudent) {
-      if (nameEl) nameEl.textContent = "請選擇學習者";
-      if (bannerEl) bannerEl.textContent = "👆 請先選擇你的名字以載入學習進度";
+      if (nameEl) nameEl.textContent = "尚未登入";
+      if (bannerEl) bannerEl.textContent = "👆 請先登入或建立新使用者帳號";
       if (mainEl) mainEl.classList.add("hidden");
-      if (guardEl) guardEl.classList.remove("hidden");
+      if (guardEl) {
+        guardEl.classList.remove("hidden");
+        guardIcon.textContent = "👤";
+        guardTitle.textContent = "請先登入或建立使用者";
+        guardDesc.textContent = "第一次使用可立即建立你的專屬名稱與密碼，之後會自動記住你的帳號與學習進度！";
+        guardActions.innerHTML = `
+          <button type="button" class="btn-primary" onclick="LearningTracker.openAuthModal('login')">🔑 選擇使用者登入</button>
+          <button type="button" class="btn-secondary" onclick="LearningTracker.openAuthModal('create')">➕ 建立新使用者</button>
+        `;
+      }
       return;
     }
 
-    if (nameEl) nameEl.textContent = currentStudent.name + `（已完成 ${currentStudent.completedLevel}/6 關）`;
+    if (nameEl) nameEl.textContent = `${currentStudent.name}（已完成 ${currentStudent.completedLevel}/6 關）`;
     if (bannerEl) bannerEl.textContent = currentStudent.banner || "";
 
-    // 判斷目前頁面是否可進入
     if (currentPage === "EngL1") {
       if (currentStudent.unlockedLevel <= 0) {
         if (mainEl) mainEl.classList.add("hidden");
@@ -283,7 +883,7 @@
           guardTitle.textContent = "還沒到開始學習日期喔！";
           guardDesc.textContent = `「${currentStudent.name}」的開始日期設定為 ${currentStudent.startDate}（目前日期：${currentStudent.today}），不能提早學習喔！等開始日期到了再回來挑戰 Day 1 吧！`;
           guardActions.innerHTML = `
-            <button type="button" class="btn-secondary" onclick="LearningTracker.openStudentPicker()">👤 切換其他學習者</button>
+            <button type="button" class="btn-secondary" onclick="LearningTracker.openAuthModal('login')">🔄 切換其他使用者</button>
             <button type="button" class="btn-primary" onclick="LearningTracker.refreshStatus(true)">🔄 重新檢查日期</button>
           `;
         }
@@ -301,7 +901,7 @@
           guardDesc.textContent = getLockReason(6);
           guardActions.innerHTML = `
             <a href="./EngL1.html" style="padding: 11px 18px; border-radius: 10px; background: #2563eb; color: #fff; text-decoration: none; font-weight: 700;">📘 返回 EngL1 繼續闖關</a>
-            <button type="button" class="lt-mini-btn" style="padding: 11px 14px;" onclick="LearningTracker.openStudentPicker()">👤 切換學習者</button>
+            <button type="button" class="lt-mini-btn" style="padding: 11px 14px;" onclick="LearningTracker.openAuthModal('login')">🔄 切換使用者</button>
           `;
         }
       } else {
@@ -315,45 +915,6 @@
     }
   }
 
-  function openStudentPicker() {
-    if (!studentsList || studentsList.length === 0) {
-      refreshStatus(true);
-      return;
-    }
-    const backdrop = document.getElementById("lt-picker-backdrop");
-    const grid = document.getElementById("lt-student-grid");
-    if (!backdrop || !grid) return;
-
-    grid.innerHTML = "";
-    studentsList.forEach(st => {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "lt-student-btn";
-      const progressLabel = st.unlockedLevel <= 0
-        ? `⏳ ${st.startDate} 開始`
-        : (st.completedLevel >= 6 ? "🏆 全部完成" : `開放至第 ${st.unlockedLevel} 關`);
-      btn.innerHTML = `
-        <span>🎓 ${st.name}</span>
-        <span class="lt-student-meta">${progressLabel}</span>
-      `;
-      btn.onclick = () => {
-        selectStudent(st.name);
-        backdrop.classList.add("hidden");
-      };
-      grid.appendChild(btn);
-    });
-    backdrop.classList.remove("hidden");
-  }
-
-  function selectStudent(name) {
-    const found = studentsList.find(s => s.name === name);
-    if (!found) return;
-    currentStudent = found;
-    speechScores = [];
-    setSavedStudentName(found.name);
-    renderTopBarAndGuard();
-  }
-
   async function refreshStatus(manual = false) {
     const apiUrl = getApiUrl();
     if (!apiUrl) {
@@ -364,7 +925,7 @@
     isSyncing = true;
 
     const syncBtn = document.getElementById("lt-sync-btn");
-    if (syncBtn) syncBtn.textContent = "⏳ 同步中...";
+    if (syncBtn) syncBtn.textContent = "⏳ 同步中";
 
     try {
       const sep = apiUrl.includes("?") ? "&" : "?";
@@ -380,32 +941,31 @@
       studentsList = Array.isArray(data.students) ? data.students : [];
       saveStudentsCache(data.serverDate, studentsList);
 
-      const savedName = getSavedStudentName();
-      const matched = studentsList.find(s => s.name === savedName);
+      // 自動載入本機記住的原使用者（若未切換且該帳號仍存在）
+      const rememberedName = getRememberedUser();
+      const matched = rememberedName ? studentsList.find(s => s.name === rememberedName) : null;
 
       if (matched) {
         currentStudent = matched;
         renderTopBarAndGuard();
-      } else if (studentsList.length === 1) {
-        selectStudent(studentsList[0].name);
-      } else if (studentsList.length > 1) {
+      } else {
+        if (rememberedName) setRememberedUser("");
         currentStudent = null;
         renderTopBarAndGuard();
-        openStudentPicker();
-      } else {
-        throw new Error("試算表「學生設定」目前沒有任何學生資料，請先新增一列學生姓名與開始日期。");
+        if (!isAdminMode) {
+          openAuthModal(studentsList.length > 0 ? "login" : "create");
+        }
       }
 
-      if (manual) showToast("✅ 已同步最新學習排程與紀錄！");
+      if (manual) showToast("✅ 已同步最新學習排程與使用者清單！");
     } catch (err) {
-      // 若網路短暫失敗，僅在「快取日期等於今天」時才允許使用本機快取，避免調時間或斷網偷跑隔天進度
       const cached = loadStudentsCache();
-      const localToday = new Date().toLocaleDateString("sv-SE"); // YYYY-MM-DD
+      const localToday = new Date().toLocaleDateString("sv-SE");
       if (cached && cached.serverDate === localToday && Array.isArray(cached.students)) {
         studentsList = cached.students;
-        const savedName = getSavedStudentName();
-        currentStudent = studentsList.find(s => s.name === savedName) || null;
-        if (currentStudent) {
+        const rememberedName = getRememberedUser();
+        currentStudent = rememberedName ? (studentsList.find(s => s.name === rememberedName) || null) : null;
+        if (currentStudent || isAdminMode) {
           renderTopBarAndGuard();
           showToast("⚠️ 離線使用今日已驗證之進度快取");
         } else {
@@ -416,18 +976,20 @@
       }
     } finally {
       isSyncing = false;
-      if (syncBtn) syncBtn.textContent = "☁️ 同步進度";
+      if (syncBtn) syncBtn.textContent = "☁️ 同步";
     }
   }
 
   function getLockReason(level) {
-    if (!currentStudent) return "🔒 請先選擇學習者並完成進度同步。";
+    if (isAdminMode) return "";
+    if (!currentStudent) return "🔒 請先登入使用者以確認學習進度。";
     const lockInfo = currentStudent.unitLocks && currentStudent.unitLocks[level];
     if (lockInfo && lockInfo.reason) return lockInfo.reason;
     return "🔒 此單元尚未解鎖，不能提早學習喔！";
   }
 
   function showLockedNotice(level) {
+    if (isAdminMode) return;
     showToast(getLockReason(level), 4200);
   }
 
@@ -446,16 +1008,9 @@
     return Math.round(sum / speechScores.length);
   }
 
-  async function postEvent(payload) {
+  async function rawPost(bodyObj) {
     const apiUrl = getApiUrl();
-    if (!apiUrl || !currentStudent) return null;
-
-    const bodyObj = {
-      ...payload,
-      studentName: currentStudent.name
-    };
-
-    // 使用 text/plain 傳送 JSON，避免瀏覽器對 Google Apps Script 發送 OPTIONS 預檢請求造成 CORS 失敗
+    if (!apiUrl) throw new Error("尚未設定 GAS_API_URL");
     const res = await fetch(apiUrl, {
       method: "POST",
       headers: { "Content-Type": "text/plain;charset=utf-8" },
@@ -465,17 +1020,27 @@
   }
 
   async function reportUnitComplete({ unitLevel, unitTitle, detail }) {
-    if (!currentStudent) return;
+    if (!currentStudent) {
+      if (isAdminMode) {
+        showToast("🛠️ 管理者預覽過關（未選擇學生，不寫入學生紀錄）");
+      }
+      return;
+    }
     const avgSpeech = getAverageSpeechScore();
     showToast("☁️ 正在將過關紀錄寫入 Google 試算表...", 3000);
     try {
-      const data = await postEvent({
+      const payload = {
+        action: "complete_unit",
         eventType: "complete_unit",
+        studentName: currentStudent.name,
         unitLevel: unitLevel,
         unitTitle: unitTitle,
         detail: detail,
         speechAccuracy: avgSpeech
-      });
+      };
+      if (isAdminMode) payload.adminPassword = ADMIN_PIN;
+
+      const data = await rawPost(payload);
       speechScores = [];
       if (data && data.ok) {
         if (Array.isArray(data.students)) {
@@ -499,8 +1064,10 @@
     if (!currentStudent) return;
     const pct = total > 0 ? Math.round((correct / total) * 100) : 0;
     try {
-      const data = await postEvent({
+      const data = await rawPost({
+        action: "quiz_record",
         eventType: "quiz_record",
+        studentName: currentStudent.name,
         unitLevel: currentStudent.unlockedLevel,
         unitTitle: unitTitle,
         detail: `聽音選詞累計答對 ${correct} / ${total} 題（正確率 ${pct}%）`,
@@ -518,33 +1085,46 @@
     if (input === null) return;
     const trimmed = input.trim();
     try {
-      if (trimmed) {
-        localStorage.setItem(LS_OVERRIDE_URL_KEY, trimmed);
-      } else {
-        localStorage.removeItem(LS_OVERRIDE_URL_KEY);
-      }
+      if (trimmed) localStorage.setItem(LS_OVERRIDE_URL_KEY, trimmed);
+      else localStorage.removeItem(LS_OVERRIDE_URL_KEY);
     } catch (e) {}
     refreshStatus(true);
+  }
+
+  function escapeHtml(str) {
+    return String(str || "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
   }
 
   window.LearningTracker = {
     init: function (opts) {
       currentPage = (opts && opts.page) ? opts.page : "EngL1";
       onStateUpdateCb = (opts && opts.onStateUpdate) ? opts.onStateUpdate : null;
+      isAdminMode = loadAdminSession();
       injectStyles();
       injectUIContainers();
       renderTopBarAndGuard();
       refreshStatus(false);
     },
+    isAdmin: function () { return isAdminMode; },
     getStudent: function () { return currentStudent; },
     getMaxEngL1Day: function () {
+      if (isAdminMode) return 5;
       if (!currentStudent || currentStudent.unlockedLevel <= 0) return 0;
       return Math.min(5, currentStudent.unlockedLevel);
     },
     isLevelUnlocked: function (level) {
+      if (isAdminMode) return true;
       return Boolean(currentStudent && currentStudent.unlockedLevel >= level);
     },
     isLevelCompleted: function (level) {
+      if (isAdminMode && (!currentStudent || currentStudent.completedLevel < level)) {
+        // 管理者模式下，若希望直接看故事或重玩闖關皆可；已完成的維持 true
+        return Boolean(currentStudent && currentStudent.completedLevel >= level);
+      }
       return Boolean(currentStudent && currentStudent.completedLevel >= level);
     },
     getLockReason: getLockReason,
@@ -553,7 +1133,18 @@
     resetSpeechScores: resetSpeechScores,
     reportUnitComplete: reportUnitComplete,
     reportQuizProgress: reportQuizProgress,
-    openStudentPicker: openStudentPicker,
+    openAuthModal: openAuthModal,
+    closeAuthModal: closeAuthModal,
+    switchAuthTab: switchAuthTab,
+    submitLogin: submitLogin,
+    submitCreateUser: submitCreateUser,
+    openAdminPasswordModal: openAdminPasswordModal,
+    closeAdminPasswordModal: closeAdminPasswordModal,
+    confirmAdminPassword: confirmAdminPassword,
+    exitAdminMode: exitAdminMode,
+    openClearDataModal: openClearDataModal,
+    closeClearDataModal: closeClearDataModal,
+    executeAdminClear: executeAdminClear,
     refreshStatus: refreshStatus,
     promptApiUrl: promptApiUrl
   };

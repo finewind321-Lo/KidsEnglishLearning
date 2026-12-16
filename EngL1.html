@@ -296,7 +296,10 @@
           <span id="four-counter" style="font-size: 0.9rem; font-weight: 800; color: var(--primary);">第 1 / 19 關</span>
           <span id="four-day-badge" class="story-day-tag">Day 1｜早上起床</span>
         </div>
-        <div style="font-size: 0.8rem; color: var(--muted); margin-bottom: 6px;" id="story-lock-status">🔒 全部關卡完成後，才會解鎖完整故事給你看喔！</div>
+        <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 6px;">
+          <div style="font-size: 0.8rem; color: var(--muted);" id="story-lock-status">🔒 全部關卡完成後，才會解鎖完整故事給你看喔！</div>
+          <button type="button" class="btn-warning btn-sm hidden" id="btn-admin-unlock-story" onclick="storyUnlocked = true; renderStoryTab();">🛠️ 直接查看完整故事</button>
+        </div>
         <div class="progress-track" style="margin-top: 0; margin-bottom: 14px;">
           <div class="progress-fill" id="story-unlock-fill" style="width: 0%;"></div>
         </div>
@@ -1424,9 +1427,10 @@
     });
 
     function syncNavAndDaysWithStudent(student) {
+      const isAdmin = window.LearningTracker ? LearningTracker.isAdmin() : false;
       const navL2 = document.getElementById("nav-engl2");
       if (navL2) {
-        const l2Unlocked = student && student.unlockedLevel >= 6;
+        const l2Unlocked = window.LearningTracker ? LearningTracker.isLevelUnlocked(6) : Boolean(student && student.unlockedLevel >= 6);
         if (l2Unlocked) {
           navL2.classList.remove("top-nav-locked");
           navL2.textContent = "📗 切換到 EngL2";
@@ -1441,12 +1445,18 @@
         }
       }
 
-      if (!student || student.unlockedLevel <= 0) return;
+      const adminStoryBtn = document.getElementById("btn-admin-unlock-story");
+      if (adminStoryBtn) {
+        adminStoryBtn.classList.toggle("hidden", !isAdmin);
+      }
 
-      const maxDay = Math.min(5, student.unlockedLevel);
-      if (activeStudentKey !== student.name) {
-        activeStudentKey = student.name;
-        selectedDay = maxDay;
+      const maxDay = window.LearningTracker ? LearningTracker.getMaxEngL1Day() : (student ? Math.min(5, student.unlockedLevel) : 0);
+      if (maxDay <= 0) return;
+
+      const studentKey = (student ? student.name : "__guest__") + (isAdmin ? ":admin" : ":user");
+      if (activeStudentKey !== studentKey) {
+        activeStudentKey = studentKey;
+        selectedDay = isAdmin ? 5 : maxDay;
         onPoolChanged();
         return;
       }
@@ -1455,6 +1465,10 @@
         selectedDay = maxDay;
         onPoolChanged();
         return;
+      }
+
+      if (!isAdmin && storyUnlocked && window.LearningTracker && !LearningTracker.isLevelCompleted(selectedDay)) {
+        storyUnlocked = false;
       }
 
       renderDayControls();

@@ -1,16 +1,18 @@
 /**
  * ============================================================================
- * 兒童英文聽說讀寫四維訓練 — Google 試算表學習進度控制與紀錄後端 API
+ * 兒童英文聽說讀寫四維訓練 — Google 試算表學習進度控制、帳號密碼與管理員後端 API
  * - 時區：Asia/Taipei
  * - 功能：
- *   1. 自動建立「📘 兒童英文學習進度與紀錄表」（含：學生設定、學習紀錄明細、使用說明與單元表）
- *   2. 依據每位學生的「開始日期」＋「前一單元完成狀態」＋「每日限過一關」雙重把關，防止提早學習
- *   3. 接收前端（GitHub Pages）傳來的過關與測驗紀錄，自動寫入 Google 試算表（手機端免登入 Google）
+ *   1. 自動建立／升級「📘 兒童英文學習進度與紀錄表」（含登入密碼欄位）
+ *   2. 支援前端第一次登入建立使用者與密碼（create_user）、切換使用者密碼驗證（login_user）
+ *   3. 支援管理員密碼（10010227）驗證並清除／刪除指定使用者資料（admin_clear_user）
+ *   4. 依據每位學生的「開始日期」＋「前一單元完成狀態」＋「每日限過一關」防止提早學習
  * ============================================================================
  */
 
 const TIMEZONE = "Asia/Taipei";
 const PROP_SHEET_ID = "LEARNING_SPREADSHEET_ID";
+const ADMIN_PIN = "10010227";
 
 const UNIT_CATALOG = [
   { level: 1, code: "EngL1-Day1", title: "EngL1 Day 1｜早上起床（9 字）" },
@@ -34,7 +36,7 @@ function 初始化建立學習紀錄表() {
 }
 
 /**
- * GET API：供前端讀取所有學生名單與各自目前的解鎖單元狀態
+ * GET API：供前端讀取所有學生名單與各自目前的解鎖單元狀態（不含密碼明文）
  */
 function doGet(e) {
   try {
@@ -58,7 +60,7 @@ function doGet(e) {
 }
 
 /**
- * POST API：供前端上傳闖關完成或測驗成績（使用 text/plain JSON 避免 CORS 預檢阻擋）
+ * POST API：處理建立帳號、登入驗證、管理員清除資料、以及過關／測驗紀錄上傳
  */
 function doPost(e) {
   const lock = LockService.getScriptLock();
@@ -66,11 +68,7 @@ function doPost(e) {
     lock.waitLock(10000);
     const raw = (e && e.postData && e.postData.contents) ? e.postData.contents : "{}";
     const payload = JSON.parse(raw);
-
-    const studentName = String(payload.studentName || "").trim();
-    if (!studentName) {
-      return jsonResponse({ ok: false, error: "缺少學生姓名（studentName）" });
-    }
+    const action = String(payload.action || payload.eventType || "practice").trim();
 
     const ss = getOrCreateSpreadsheet();
     const settingSheet = ss.getSheetByName("學生設定");
@@ -78,7 +76,171 @@ function doPost(e) {
     const today = getTodayYMD();
     const nowStr = Utilities.formatDate(new Date(), TIMEZONE, "yyyy-MM-dd HH:mm:ss");
 
-    // 尋找學生設定列
+    // ---------------- 1. 建立新使用者與密碼 ----------------
+    if (action === "create_user") {
+      const newName = String(payload.studentName || "").trim();
+      const newPwd = String(payload.password == null ? "" : payload.password).trim();
+
+      if (!newName) {
+        return jsonResponse({ ok: false, error: "請輸入使用者名稱！" });
+      }
+      if (!newPwd) {
+        return jsonResponse({ ok: false, error: "請設定登入密碼！" });
+      }
+
+      const values = settingSheet.getDataRange().getValues();
+      for (let i = 1; i < values.length; i++) {
+        if (String(values[i][0] || "").trim().toLowerCase() === newName.toLowerCase()) {
+          return jsonResponse({ ok: false, error: "使用者「" + newName + "」已經存在，請直接選擇該名稱登入，或換一個名字！" });
+        }
+      }
+
+      const targetRow = settingSheet.getLastRow() + 1;
+      settingSheet.getRange(targetRow, 2).setNumberFormat("yyyy-mm-dd");
+      settingSheet.getRange(targetRow, 4).setNumberFormat("yyyy-mm-dd");
+      settingSheet.getRange(targetRow, 7).setNumberFormat("@");
+
+      const newRowData = [
+        newName,
+        today,
+        0,
+        "",
+        "是",
+        "網頁註冊建立（" + nowStr + "）",
+        newPwd
+      ];
+      settingSheet.getRange(targetRow, 1, 1, newRowData.length).setValues([newRowData]);
+
+      logSheet.appendRow([
+        nowStr,
+        newName,
+        "帳號管理",
+        "➕ 建立新使用者",
+        "註冊成功（開始日期：" + today + "）",
+        "-",
+        "初始關卡 0（開放 Day 1）"
+      ]);
+
+      SpreadsheetApp.flush();
+      const updatedStudents = readAllStudentsStatus(ss);
+      const createdMe = updatedStudents.find(s => s.name === newName) || null;
+      return jsonResponse({
+        ok: true,
+        serverDate: today,
+        student: createdMe,
+        students: updatedStudents
+      });
+    }
+
+    // ---------------- 2. 使用者密碼登入驗證 ----------------
+    if (action === "login_user") {
+      const loginName = String(payload.studentName || "").trim();
+      const inputPwd = String(payload.password == null ? "" : payload.password).trim();
+
+      if (!loginName) {
+        return jsonResponse({ ok: false, error: "請選擇使用者！" });
+      }
+
+      const values = settingSheet.getDataRange().getValues();
+      let rowIdx = -1;
+      for (let i = 1; i < values.length; i++) {
+        if (String(values[i][0] || "").trim() === loginName) {
+          rowIdx = i;
+          break;
+        }
+      }
+
+      if (rowIdx === -1) {
+        return jsonResponse({ ok: false, error: "找不到使用者「" + loginName + "」！" });
+      }
+
+      const storedPwd = String(values[rowIdx][6] == null ? "" : values[rowIdx][6]).trim();
+      if (storedPwd !== "") {
+        if (inputPwd !== storedPwd && inputPwd !== ADMIN_PIN) {
+          return jsonResponse({ ok: false, error: "密碼不正確，請重新輸入！" });
+        }
+      } else if (inputPwd !== "") {
+        // 若試算表原本未設密碼，首次輸入密碼時自動記錄起來
+        settingSheet.getRange(rowIdx + 1, 7).setNumberFormat("@").setValue(inputPwd);
+        SpreadsheetApp.flush();
+      }
+
+      const updatedStudents = readAllStudentsStatus(ss);
+      const matchedMe = updatedStudents.find(s => s.name === loginName) || null;
+      return jsonResponse({
+        ok: true,
+        serverDate: today,
+        student: matchedMe,
+        students: updatedStudents
+      });
+    }
+
+    // ---------------- 3. 管理者清除／刪除所選使用者資料 ----------------
+    if (action === "admin_clear_user") {
+      const adminPwd = String(payload.adminPassword || "").trim();
+      if (adminPwd !== ADMIN_PIN) {
+        return jsonResponse({ ok: false, error: "管理者密碼錯誤，無法執行清除！" });
+      }
+
+      const targetName = String(payload.targetStudentName || "").trim();
+      const clearMode = String(payload.mode || "delete_user").trim(); // "delete_user" | "reset_progress"
+      if (!targetName) {
+        return jsonResponse({ ok: false, error: "請選擇要清除資料的使用者！" });
+      }
+
+      // 刪除「學習紀錄明細」中該使用者的所有紀錄（由下往上刪避免列號位移）
+      const logValues = logSheet.getDataRange().getValues();
+      let deletedLogs = 0;
+      for (let j = logValues.length - 1; j >= 1; j--) {
+        if (String(logValues[j][1] || "").trim() === targetName) {
+          logSheet.deleteRow(j + 1);
+          deletedLogs++;
+        }
+      }
+
+      const settingValues = settingSheet.getDataRange().getValues();
+      let foundUser = false;
+
+      if (clearMode === "reset_progress") {
+        for (let i = 1; i < settingValues.length; i++) {
+          if (String(settingValues[i][0] || "").trim() === targetName) {
+            settingSheet.getRange(i + 1, 3).setValue(0);  // 已完成最高關卡歸零
+            settingSheet.getRange(i + 1, 4).setValue(""); // 清空最後過關日期
+            foundUser = true;
+          }
+        }
+      } else {
+        // 完整刪除該使用者設定列
+        for (let i = settingValues.length - 1; i >= 1; i--) {
+          if (String(settingValues[i][0] || "").trim() === targetName) {
+            settingSheet.deleteRow(i + 1);
+            foundUser = true;
+          }
+        }
+      }
+
+      if (!foundUser && deletedLogs === 0) {
+        return jsonResponse({ ok: false, error: "找不到使用者「" + targetName + "」的資料。" });
+      }
+
+      SpreadsheetApp.flush();
+      const updatedStudents = readAllStudentsStatus(ss);
+      return jsonResponse({
+        ok: true,
+        serverDate: today,
+        clearedStudent: targetName,
+        mode: clearMode,
+        deletedLogs: deletedLogs,
+        students: updatedStudents
+      });
+    }
+
+    // ---------------- 4. 過關與測驗學習紀錄寫入 ----------------
+    const studentName = String(payload.studentName || "").trim();
+    if (!studentName) {
+      return jsonResponse({ ok: false, error: "缺少學生姓名（studentName）" });
+    }
+
     const values = settingSheet.getDataRange().getValues();
     let rowIdx = -1;
     for (let i = 1; i < values.length; i++) {
@@ -89,12 +251,13 @@ function doPost(e) {
     }
 
     if (rowIdx === -1) {
-      return jsonResponse({ ok: false, error: "在「學生設定」找不到學生：" + studentName });
+      return jsonResponse({ ok: false, error: "在「學生設定」找不到使用者：" + studentName });
     }
 
     const row = values[rowIdx];
     const currentStatus = buildStudentStatusFromRow(row, today);
-    const eventType = String(payload.eventType || "practice"); // "complete_unit" | "quiz_record"
+    const isAdminBypass = String(payload.adminPassword || "").trim() === ADMIN_PIN;
+    const eventType = String(payload.eventType || action);
     const unitLevel = Number(payload.unitLevel || 0);
     const unitTitle = String(payload.unitTitle || getUnitTitle(unitLevel));
     const detailText = String(payload.detail || "");
@@ -105,8 +268,7 @@ function doPost(e) {
     let progressNote = "維持關卡 " + currentStatus.completedLevel;
 
     if (eventType === "complete_unit" && unitLevel >= 1 && unitLevel <= 6) {
-      // 後端二次驗證：防止前端繞過鎖定提早完成未解鎖的單元
-      if (unitLevel > currentStatus.unlockedLevel) {
+      if (!isAdminBypass && unitLevel > currentStatus.unlockedLevel) {
         return jsonResponse({
           ok: false,
           error: "此單元（關卡 " + unitLevel + "）尚未解鎖，無法提早計入完成紀錄。",
@@ -115,11 +277,10 @@ function doPost(e) {
       }
 
       if (unitLevel > currentStatus.completedLevel) {
-        // 必須依序過關（unitLevel === completedLevel + 1）
-        const newLevel = currentStatus.completedLevel + 1;
-        settingSheet.getRange(rowIdx + 1, 3).setValue(newLevel); // C欄：已完成最高關卡
-        settingSheet.getRange(rowIdx + 1, 4).setValue(today);    // D欄：最後過關日期
-        progressNote = "🎉 晉升完成關卡 " + currentStatus.completedLevel + " ➔ " + newLevel;
+        const newLevel = isAdminBypass ? Math.max(currentStatus.completedLevel, unitLevel) : (currentStatus.completedLevel + 1);
+        settingSheet.getRange(rowIdx + 1, 3).setValue(newLevel);
+        settingSheet.getRange(rowIdx + 1, 4).setValue(today);
+        progressNote = "🎉 晉升完成關卡 " + currentStatus.completedLevel + " ➔ " + newLevel + (isAdminBypass ? "（管理者解鎖）" : "");
       } else {
         progressNote = "複習完成（已完成最高關卡 " + currentStatus.completedLevel + "）";
       }
@@ -127,7 +288,6 @@ function doPost(e) {
       progressNote = "單字測驗練習";
     }
 
-    // 寫入學習紀錄明細
     logSheet.appendRow([
       nowStr,
       studentName,
@@ -138,7 +298,6 @@ function doPost(e) {
       progressNote
     ]);
 
-    // 重新讀取更新後的全部學生狀態回傳前端
     SpreadsheetApp.flush();
     const updatedStudents = readAllStudentsStatus(ss);
     const updatedMe = updatedStudents.find(s => s.name === studentName) || null;
@@ -156,7 +315,7 @@ function doPost(e) {
   }
 }
 
-// ================= 內部輔助與試算表初始化 =================
+// ================= 內部輔助與試算表初始化／自動升級 =================
 
 function getOrCreateSpreadsheet() {
   const props = PropertiesService.getScriptProperties();
@@ -181,8 +340,6 @@ function getOrCreateSpreadsheet() {
 }
 
 function ensureSheetsInitialized(ss) {
-  const today = getTodayYMD();
-
   // 1. 學生設定工作表
   let settingSheet = ss.getSheetByName("學生設定");
   if (!settingSheet) {
@@ -195,7 +352,8 @@ function ensureSheetsInitialized(ss) {
       "已完成最高關卡 (0~6)",
       "最後過關日期",
       "每日限過一關 (是/否)",
-      "備註說明"
+      "備註說明",
+      "登入密碼"
     ];
     settingSheet.getRange(1, 1, 1, headers.length).setValues([headers]);
     settingSheet.getRange(1, 1, 1, headers.length)
@@ -203,16 +361,22 @@ function ensureSheetsInitialized(ss) {
       .setFontColor("#ffffff")
       .setFontWeight("bold");
     settingSheet.setFrozenRows(1);
-
-    const sampleRows = [
-      ["孩子1", today, 0, "", "是", "請直接改為孩子姓名與開始日期；可往下新增更多列"],
-      ["孩子2", today, 0, "", "是", "關卡 1~5 為 EngL1 Day1~5，關卡 6 為 EngL2"]
-    ];
-    settingSheet.getRange(2, 1, sampleRows.length, headers.length).setValues(sampleRows);
-    // 強制將日期欄位格式設為純文字 yyyy-mm-dd 方便閱讀與編輯
-    settingSheet.getRange("B2:B50").setNumberFormat("yyyy-mm-dd");
-    settingSheet.getRange("D2:D50").setNumberFormat("yyyy-mm-dd");
+    settingSheet.getRange("B2:B100").setNumberFormat("yyyy-mm-dd");
+    settingSheet.getRange("D2:D100").setNumberFormat("yyyy-mm-dd");
+    settingSheet.getRange("G2:G100").setNumberFormat("@");
     settingSheet.autoResizeColumns(1, headers.length);
+  } else {
+    // 自動無縫升級既有試算表：補上第 7 欄「登入密碼」標題與純文字格式
+    const col7Header = String(settingSheet.getRange(1, 7).getValue() || "").trim();
+    if (!col7Header) {
+      settingSheet.getRange(1, 7)
+        .setValue("登入密碼")
+        .setBackground("#2563eb")
+        .setFontColor("#ffffff")
+        .setFontWeight("bold");
+      settingSheet.getRange("G2:G100").setNumberFormat("@");
+      settingSheet.autoResizeColumns(7, 1);
+    }
   }
 
   // 2. 學習紀錄明細工作表
@@ -242,11 +406,11 @@ function ensureSheetsInitialized(ss) {
   if (!infoSheet) {
     infoSheet = ss.insertSheet("使用說明與單元表");
     const rows = [
-      ["📌 家長設定說明", "內容"],
-      ["1. 如何新增或修改學生？", "在「學生設定」分頁直接修改「學生姓名」與「開始日期 (YYYY-MM-DD)」，有幾位孩子就填幾列。"],
-      ["2. 不能提早學習如何運作？", "系統採用雙重把關：① 日期必須到達（從開始日期算起第 N 天） ② 前一關必須完成故事四維闖關，才會開放下一關。"],
-      ["3. 什麼是「每日限過一關」？", "設為「是」時，就算落後進度，一天最多也只能推進一關（當天可無限複習已解鎖單元）；若想讓孩子補課追到當日應有進度，可改為「否」。"],
-      ["4. 如何手動幫孩子跳關或重置？", "直接修改「學生設定」裡的「已完成最高關卡 (0~6)」數字即可（0 = 尚未完成任何關卡，5 = 已完成 EngL1 全部五天）。"],
+      ["📌 家長／管理者設定說明", "內容"],
+      ["1. 第一次登入建立帳號", "使用者首次開啟網頁時，可直接建立「使用者名稱」與「登入密碼」，系統會自動寫入「學生設定」並以當天為開始日期。"],
+      ["2. 管理者解鎖與清除資料", "點擊網頁右上角的小勾勾並輸入管理者密碼，即可解開所有鎖定單元，並出現「清除資料」可刪除所選使用者的帳號與紀錄。"],
+      ["3. 不能提早學習如何運作？", "一般模式下採用雙重把關：① 日期必須到達（從開始日期算起第 N 天） ② 前一關必須完成故事四維闖關，才會開放下一關。"],
+      ["4. 如何調整開始日期或手動跳關？", "直接在「學生設定」修改該學生的「開始日期 (YYYY-MM-DD)」或「已完成最高關卡 (0~6)」即可。"],
       ["", ""],
       ["📚 關卡編號對照表", "單元名稱"]
     ];
@@ -282,8 +446,8 @@ function buildStudentStatusFromRow(row, today) {
   const lastPassDate = normalizeDateCell(row[3]);
   const onePerDayText = String(row[4] == null ? "是" : row[4]).trim().toLowerCase();
   const oneUnitPerDay = !(onePerDayText === "否" || onePerDayText === "no" || onePerDayText === "false" || onePerDayText === "n");
+  const hasPassword = String(row[6] == null ? "" : row[6]).trim() !== "";
 
-  // 計算今天是開始日期後的第幾天（開始當天 = 1；開始前 <= 0）
   const calendarDay = diffDaysYMD(startDate, today) + 1;
 
   let unlockedLevel = 0;
@@ -296,7 +460,6 @@ function buildStudentStatusFromRow(row, today) {
     const dateCap = Math.min(6, calendarDay);
     let progressCap = Math.min(6, completedLevel + 1);
 
-    // 若啟用「每日限過一關」，且今天已經過了一關，今天上限鎖定在剛完成的關卡（可複習，不可同一天再往下一關衝）
     const passedToday = (oneUnitPerDay && lastPassDate === today && completedLevel >= 1);
     if (passedToday) {
       progressCap = Math.min(6, completedLevel);
@@ -313,7 +476,6 @@ function buildStudentStatusFromRow(row, today) {
     }
   }
 
-  // 為每個關卡 1..6 產生清楚的鎖定原因提示
   const unitLocks = {};
   for (let lv = 1; lv <= 6; lv++) {
     if (lv <= unlockedLevel) {
@@ -338,6 +500,7 @@ function buildStudentStatusFromRow(row, today) {
 
   return {
     name: name,
+    hasPassword: hasPassword,
     startDate: startDate,
     today: today,
     calendarDay: calendarDay,
