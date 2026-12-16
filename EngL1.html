@@ -328,10 +328,11 @@
         </div>
 
         <div id="stage-1" class="hidden">
-          <div style="font-weight: 700; margin-bottom: 6px;">🎙️ 第 2 關：跟讀發音</div>
+          <div style="font-weight: 700; margin-bottom: 6px;">🎙️ 第 2 關：跟讀發音（準確度 ≥ 73% 過關）</div>
           <div class="target-text" id="speak-target"></div>
           <button class="btn-mic" id="mic-btn" onclick="toggleSpeechRecognition()">🎤 開始收音</button>
           <div id="speak-feedback" class="feedback hidden"></div>
+          <div id="speak-compare-box" class="pc-box hidden"></div>
           <button class="btn-warning w-full hidden" id="btn-speak-assist" style="margin-top: 8px;" onclick="nextStage()">👏 已練習 3 次，輔助進入第 3 關 ➔</button>
         </div>
 
@@ -1055,6 +1056,7 @@
         document.getElementById("speak-target").textContent = item.en;
         document.getElementById("btn-speak-assist").classList.add("hidden");
         hideFeedback("speak-feedback");
+        if (window.PronunciationCoach) PronunciationCoach.clearCard("speak-compare-box");
       } else if (fourStage === 2) {
         setupReadingStage(item.en);
         hideFeedback("read-feedback");
@@ -1133,6 +1135,7 @@
         } catch (e) {}
         activeRecognition = null;
       }
+      if (window.PronunciationCoach) PronunciationCoach.cancelRecording();
       resetMicButton("🎤 開始收音");
     }
 
@@ -1142,14 +1145,44 @@
 
       if (!transcript) {
         speakAttempts++;
+        if (window.PronunciationCoach) PronunciationCoach.clearCard("speak-compare-box");
         showFeedback("speak-feedback", `❌ 沒有收到聲音（第 ${speakAttempts} 次嘗試），請按「開始收音」靠近麥克風念出句子，念完再按一次結束！`, false);
         if (speakAttempts >= 3) document.getElementById("btn-speak-assist").classList.remove("hidden");
         resetMicButton("🎤 再念一次");
         return;
       }
 
+      if (window.PronunciationCoach) {
+        const evalRes = PronunciationCoach.evaluate(item.en, transcript);
+        if (evalRes.passed) {
+          if (window.LearningTracker) LearningTracker.recordSpeechScore(evalRes.ratio);
+          showFeedback(
+            "speak-feedback",
+            `✅ 發音達標！聽到：「${transcript}」（準確度 ${evalRes.pct}%，門檻 ${evalRes.thresholdPct}%）`,
+            true
+          );
+          resetMicButton("🎤 想挑戰更高分可再念一次");
+        } else {
+          speakAttempts++;
+          showFeedback(
+            "speak-feedback",
+            `⚠️ 聽到：「${transcript}」（準確度 ${evalRes.pct}%，需達 ${evalRes.thresholdPct}% 過關｜第 ${speakAttempts} 次嘗試）`,
+            false
+          );
+          if (speakAttempts >= 3) document.getElementById("btn-speak-assist").classList.remove("hidden");
+          resetMicButton("🎤 再念一次");
+        }
+
+        PronunciationCoach.renderCard("speak-compare-box", evalRes, {
+          onSpeakWord: (w) => speakText(w, 0.8),
+          onSpeakSentence: (rate) => speakText(item.en, rate),
+          onNextStage: nextStage
+        });
+        return;
+      }
+
       const similarity = calculateSimilarity(normalizeText(item.en), normalizeText(transcript));
-      if (similarity >= 0.65) {
+      if (similarity >= 0.73) {
         if (window.LearningTracker) LearningTracker.recordSpeechScore(similarity);
         showFeedback("speak-feedback", `✅ 念得很棒：「${transcript}」（準確度 ${Math.round(similarity * 100)}%）！`, true);
         resetMicButton("🎤 開始收音");
@@ -1208,6 +1241,7 @@
 
       micBtn.classList.add("recording");
       micBtn.textContent = "⏹️ 收音中...（念完再按一次結束）";
+      if (window.PronunciationCoach) PronunciationCoach.clearCard("speak-compare-box");
       showFeedback("speak-feedback", "🎙️ 正在收音，請念出句子，念完請再按一次按鈕結束。", true);
 
       recognition.onresult = (event) => {
@@ -1240,6 +1274,7 @@
         speechHasError = true;
         shouldEvaluateOnEnd = false;
         speakAttempts++;
+        if (window.PronunciationCoach) PronunciationCoach.cancelRecording();
 
         if (err === "not-allowed" || err === "service-not-allowed") {
           showFeedback(
@@ -1260,12 +1295,16 @@
         }
       };
 
-      recognition.onend = () => {
+      recognition.onend = async () => {
         const transcript = (recordedFinalTranscript + " " + recordedInterimTranscript).trim();
         const evaluateNow = shouldEvaluateOnEnd && !speechHasError;
         activeRecognition = null;
         isRecording = false;
         shouldEvaluateOnEnd = false;
+
+        if (window.PronunciationCoach) {
+          await PronunciationCoach.stopRecording();
+        }
 
         if (evaluateNow) {
           evaluateSpeechTranscript(transcript);
@@ -1276,6 +1315,7 @@
 
       try {
         recognition.start();
+        if (window.PronunciationCoach) PronunciationCoach.startRecording();
       } catch (e) {
         activeRecognition = null;
         isRecording = false;

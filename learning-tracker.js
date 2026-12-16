@@ -218,6 +218,50 @@
       }
       .lt-toast.hidden { display: none !important; }
 
+      /* 逐字發音對照與錄音回放卡片 */
+      .pc-box {
+        margin-top: 10px; padding: 12px; border-radius: 12px;
+        background: #f8fafc; border: 1.5px solid #cbd5e1; text-align: left;
+      }
+      .pc-box.hidden { display: none !important; }
+      .pc-hint {
+        font-size: 0.78rem; color: #64748b; font-weight: 700; margin-bottom: 8px;
+      }
+      .pc-words {
+        display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px;
+      }
+      .pc-chip {
+        border-radius: 8px; padding: 5px 9px; font-size: 0.92rem; font-weight: 700;
+        cursor: pointer; border: 1.5px solid transparent; transition: transform 0.1s;
+        display: inline-flex; align-items: center; gap: 4px;
+      }
+      .pc-chip:active { transform: scale(0.96); }
+      .pc-chip-ok {
+        background: #dcfce7; color: #15803d; border-color: #86efac;
+      }
+      .pc-chip-miss {
+        background: #fee2e2; color: #b91c1c; border-color: #fca5a5;
+      }
+      .pc-chip-opt {
+        background: #f1f5f9; color: #64748b; border: 1.5px dashed #cbd5e1; font-size: 0.84rem;
+      }
+      .pc-actions {
+        display: flex; gap: 8px; flex-wrap: wrap; margin-top: 6px;
+      }
+      .pc-btn-audio {
+        flex: 1; min-width: 135px; padding: 9px 10px; border-radius: 9px;
+        border: 1.5px solid #bfdbfe; background: #eff6ff; color: #1d4ed8;
+        font-size: 0.86rem; font-weight: 800; cursor: pointer;
+      }
+      .pc-btn-audio.my-voice {
+        border-color: #ddd6fe; background: #f5f3ff; color: #6d28d9;
+      }
+      .pc-btn-next {
+        width: 100%; margin-top: 10px; padding: 12px; border-radius: 10px;
+        border: none; background: #16a34a; color: #ffffff; font-size: 0.96rem;
+        font-weight: 800; cursor: pointer; box-shadow: 0 3px 10px rgba(22, 163, 74, 0.25);
+      }
+
       /* 天數鎖定與完成樣式 */
       .day-btn.locked {
         background: #f1f5f9 !important; color: #94a3b8 !important;
@@ -1152,5 +1196,385 @@
     executeAdminClear: executeAdminClear,
     refreshStatus: refreshStatus,
     promptApiUrl: promptApiUrl
+  };
+
+  // ==========================================================================
+  // 智慧發音逐字比對與原音／自錄音回放模組（過關門檻：73%）
+  // ==========================================================================
+  const PASS_THRESHOLD_PCT = 73;
+  const DIGIT_MAP = {
+    "0": "zero", "1": "one", "2": "two", "3": "three", "4": "four",
+    "5": "five", "6": "six", "7": "seven", "8": "eight", "9": "nine",
+    "10": "ten", "11": "eleven", "12": "twelve"
+  };
+
+  let mediaStream = null;
+  let mediaRecorder = null;
+  let audioChunks = [];
+  let lastRecordingUrl = "";
+  let currentPlaybackAudio = null;
+
+  function isIOSDevice() {
+    const ua = navigator.userAgent || "";
+    return /iPad|iPhone|iPod/.test(ua) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+  }
+
+  function normalizeSpokenStream(text) {
+    let s = String(text || "").toLowerCase();
+    // 時間格式 8:00 -> 8 oclock
+    s = s.replace(/\b(\d{1,2}):00\b/g, "$1 oclock");
+    // 常見縮寫展開與統一
+    s = s.replace(/o['’]?\s*clock/g, "oclock");
+    s = s.replace(/\bit['’]s\b/g, "it is");
+    s = s.replace(/\bi['’]m\b/g, "i am");
+    s = s.replace(/\bthat['’]s\b/g, "that is");
+    s = s.replace(/\bwhat['’]s\b/g, "what is");
+    s = s.replace(/\bdon['’]t\b/g, "do not");
+    s = s.replace(/\bcan['’]t\b/g, "cannot");
+    // 移除標點
+    s = s.replace(/[^\w\s]/g, " ");
+    // 複合字自動合併（避免語音辨識拆成兩字被誤判）
+    s = s.replace(/\bbed\s+time\b/g, "bedtime");
+    s = s.replace(/\bbed\s+room\b/g, "bedroom");
+    s = s.replace(/\bbath\s+room\b/g, "bathroom");
+    s = s.replace(/\btooth\s+brush\b/g, "toothbrush");
+    s = s.replace(/\bwater\s+melon\b/g, "watermelon");
+    s = s.replace(/\bgrand\s+father\b/g, "grandfather");
+    s = s.replace(/\bgrand\s+mother\b/g, "grandmother");
+    s = s.replace(/\bt\s+v\b/g, "tv");
+    s = s.replace(/\btelevision\b/g, "tv");
+
+    return s
+      .split(/\s+/)
+      .filter(Boolean)
+      .map(w => DIGIT_MAP[w] || w);
+  }
+
+  function cleanSingleWord(raw) {
+    let s = String(raw || "").toLowerCase().trim();
+    s = s.replace(/o['’]?\s*clock/g, "oclock");
+    s = s.replace(/[^\w]/g, "");
+    return DIGIT_MAP[s] || s;
+  }
+
+  function levenshteinSimilarity(a, b) {
+    if (a === b) return 1;
+    if (!a || !b) return 0;
+    const m = a.length;
+    const n = b.length;
+    const dp = Array.from({ length: m + 1 }, () => new Array(n + 1).fill(0));
+    for (let i = 0; i <= m; i++) dp[i][0] = i;
+    for (let j = 0; j <= n; j++) dp[0][j] = j;
+    for (let i = 1; i <= m; i++) {
+      for (let j = 1; j <= n; j++) {
+        const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+        dp[i][j] = Math.min(
+          dp[i - 1][j] + 1,
+          dp[i][j - 1] + 1,
+          dp[i - 1][j - 1] + cost
+        );
+      }
+    }
+    return 1 - dp[m][n] / Math.max(m, n);
+  }
+
+  function parseTargetTokens(targetSentence) {
+    const rawParts = String(targetSentence || "").trim().split(/\s+/).filter(Boolean);
+    const tokens = [];
+
+    rawParts.forEach(raw => {
+      const parenMatch = raw.match(/^\(([^)]+)\)[.,!?:;]*$/);
+      if (parenMatch) {
+        const aliasClean = cleanSingleWord(parenMatch[1]);
+        // 將括號補充字（如 (dad)）設為選念同義字，綁定到前一個主要單字上，不額外扣分
+        if (tokens.length > 0 && aliasClean) {
+          const prev = tokens[tokens.length - 1];
+          if (!prev.accepted.includes(aliasClean)) {
+            prev.accepted.push(aliasClean);
+          }
+        }
+        tokens.push({
+          display: raw,
+          speakWord: parenMatch[1],
+          clean: aliasClean,
+          accepted: aliasClean ? [aliasClean] : [],
+          isOptional: true,
+          matched: false
+        });
+      } else {
+        const cleaned = cleanSingleWord(raw);
+        const speakable = raw.replace(/^[^a-zA-Z0-9]+|[^a-zA-Z0-9']+$/g, "") || raw;
+        tokens.push({
+          display: raw,
+          speakWord: speakable,
+          clean: cleaned,
+          accepted: cleaned ? [cleaned] : [],
+          isOptional: false,
+          matched: false
+        });
+      }
+    });
+
+    return tokens;
+  }
+
+  function evaluatePronunciation(targetSentence, spokenTranscript) {
+    const tokens = parseTargetTokens(targetSentence);
+    const spokenWords = normalizeSpokenStream(spokenTranscript).map(w => ({ word: w, used: false }));
+
+    // 第一輪：精確或括號同義字 1 對 1 配對
+    tokens.forEach(tok => {
+      if (tok.isOptional || !tok.accepted.length) return;
+      const found = spokenWords.find(sw => !sw.used && tok.accepted.includes(sw.word));
+      if (found) {
+        found.used = true;
+        tok.matched = true;
+      }
+    });
+
+    // 第二輪：近似詞形容錯（例如單複數／詞尾輕音，長度 >= 4 且字母相似度 >= 0.82）
+    tokens.forEach(tok => {
+      if (tok.isOptional || tok.matched || !tok.clean || tok.clean.length < 4) return;
+      let bestIdx = -1;
+      let bestSim = 0;
+      spokenWords.forEach((sw, idx) => {
+        if (sw.used) return;
+        const sim = levenshteinSimilarity(tok.clean, sw.word);
+        if (sim >= 0.82 && sim > bestSim) {
+          bestSim = sim;
+          bestIdx = idx;
+        }
+      });
+      if (bestIdx !== -1) {
+        spokenWords[bestIdx].used = true;
+        tok.matched = true;
+      }
+    });
+
+    // 若括號補充字本身也有被念出來，一併標示已匹配
+    tokens.forEach(tok => {
+      if (!tok.isOptional || !tok.clean) return;
+      const found = spokenWords.find(sw => sw.word === tok.clean);
+      if (found) tok.matched = true;
+    });
+
+    const requiredTokens = tokens.filter(t => !t.isOptional && t.clean);
+    const matchedCount = requiredTokens.filter(t => t.matched).length;
+    const totalCount = requiredTokens.length || 1;
+    const ratio = matchedCount / totalCount;
+    const pct = Math.round(ratio * 100);
+
+    return {
+      pct: pct,
+      ratio: ratio,
+      passed: pct >= PASS_THRESHOLD_PCT,
+      thresholdPct: PASS_THRESHOLD_PCT,
+      matchedCount: matchedCount,
+      totalCount: totalCount,
+      tokens: tokens
+    };
+  }
+
+  function revokeLastRecording() {
+    if (currentPlaybackAudio) {
+      try { currentPlaybackAudio.pause(); } catch (e) {}
+      currentPlaybackAudio = null;
+    }
+    if (lastRecordingUrl) {
+      try { URL.revokeObjectURL(lastRecordingUrl); } catch (e) {}
+      lastRecordingUrl = "";
+    }
+  }
+
+  function killStreamTracks() {
+    if (mediaStream) {
+      try {
+        mediaStream.getTracks().forEach(t => t.stop());
+      } catch (e) {}
+      mediaStream = null;
+    }
+  }
+
+  function startParallelRecording() {
+    revokeLastRecording();
+    // iOS Safari 同時開啟 getUserMedia 與 webkitSpeechRecognition 會搶佔音訊工作階段，故僅在非 iOS 啟用同步錄音回放
+    if (isIOSDevice()) return;
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || typeof window.MediaRecorder === "undefined") {
+      return;
+    }
+
+    audioChunks = [];
+    navigator.mediaDevices.getUserMedia({ audio: true }).then(stream => {
+      mediaStream = stream;
+      try {
+        const recorder = new MediaRecorder(stream);
+        mediaRecorder = recorder;
+        recorder.ondataavailable = (ev) => {
+          if (ev.data && ev.data.size > 0) audioChunks.push(ev.data);
+        };
+        recorder.onstop = () => {
+          if (audioChunks.length > 0) {
+            const mime = recorder.mimeType || "audio/webm";
+            const blob = new Blob(audioChunks, { type: mime });
+            lastRecordingUrl = URL.createObjectURL(blob);
+          }
+          killStreamTracks();
+        };
+        recorder.start();
+      } catch (e) {
+        killStreamTracks();
+      }
+    }).catch(() => {});
+  }
+
+  function stopParallelRecording() {
+    return new Promise((resolve) => {
+      if (!mediaRecorder || mediaRecorder.state === "inactive") {
+        killStreamTracks();
+        resolve(lastRecordingUrl);
+        return;
+      }
+      let settled = false;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        killStreamTracks();
+        mediaRecorder = null;
+        resolve(lastRecordingUrl);
+      };
+      const prevStop = mediaRecorder.onstop;
+      mediaRecorder.onstop = (ev) => {
+        if (typeof prevStop === "function") prevStop(ev);
+        finish();
+      };
+      try {
+        mediaRecorder.stop();
+      } catch (e) {
+        finish();
+      }
+      setTimeout(finish, 350);
+    });
+  }
+
+  function cancelParallelRecording() {
+    if (mediaRecorder && mediaRecorder.state !== "inactive") {
+      try {
+        mediaRecorder.onstop = null;
+        mediaRecorder.stop();
+      } catch (e) {}
+    }
+    mediaRecorder = null;
+    audioChunks = [];
+    killStreamTracks();
+    revokeLastRecording();
+  }
+
+  function playMyVoice() {
+    if (!lastRecordingUrl) {
+      showToast("⚠️ 目前沒有可播放的錄音");
+      return;
+    }
+    if ("speechSynthesis" in window) {
+      try { window.speechSynthesis.cancel(); } catch (e) {}
+    }
+    if (currentPlaybackAudio) {
+      try { currentPlaybackAudio.pause(); } catch (e) {}
+    }
+    const audio = new Audio(lastRecordingUrl);
+    currentPlaybackAudio = audio;
+    audio.play().catch(err => {
+      showToast("⚠️ 無法播放錄音：" + (err.message || err));
+    });
+  }
+
+  function clearComparisonCard(containerId) {
+    const box = document.getElementById(containerId);
+    if (!box) return;
+    box.innerHTML = "";
+    box.classList.add("hidden");
+  }
+
+  function renderComparisonCard(containerId, evalResult, opts) {
+    const box = document.getElementById(containerId);
+    if (!box || !evalResult) return;
+
+    const speakWordFn = (opts && opts.onSpeakWord) ? opts.onSpeakWord : null;
+    const speakSentenceFn = (opts && opts.onSpeakSentence) ? opts.onSpeakSentence : null;
+    const nextStageFn = (opts && opts.onNextStage) ? opts.onNextStage : null;
+
+    box.innerHTML = "";
+
+    const hint = document.createElement("div");
+    hint.className = "pc-hint";
+    hint.textContent = `📊 逐字發音對照（念對 ${evalResult.matchedCount} / ${evalResult.totalCount} 字｜點擊紅色單字可單獨聽發音）：`;
+    box.appendChild(hint);
+
+    const wordsWrap = document.createElement("div");
+    wordsWrap.className = "pc-words";
+    evalResult.tokens.forEach(tok => {
+      const chip = document.createElement("button");
+      chip.type = "button";
+      if (tok.isOptional) {
+        chip.className = `pc-chip ${tok.matched ? "pc-chip-ok" : "pc-chip-opt"}`;
+        chip.textContent = tok.display;
+      } else if (tok.matched) {
+        chip.className = "pc-chip pc-chip-ok";
+        chip.textContent = `✅ ${tok.display}`;
+      } else {
+        chip.className = "pc-chip pc-chip-miss";
+        chip.textContent = `🔊 ${tok.display}`;
+      }
+      chip.title = "點擊聽此單字標準發音";
+      chip.onclick = () => {
+        if (speakWordFn) speakWordFn(tok.speakWord);
+      };
+      wordsWrap.appendChild(chip);
+    });
+    box.appendChild(wordsWrap);
+
+    const actions = document.createElement("div");
+    actions.className = "pc-actions";
+
+    if (lastRecordingUrl) {
+      const btnMine = document.createElement("button");
+      btnMine.type = "button";
+      btnMine.className = "pc-btn-audio my-voice";
+      btnMine.textContent = "🎧 聽自己的發音";
+      btnMine.onclick = playMyVoice;
+      actions.appendChild(btnMine);
+    }
+
+    if (speakSentenceFn) {
+      const btnOrig = document.createElement("button");
+      btnOrig.type = "button";
+      btnOrig.className = "pc-btn-audio";
+      btnOrig.textContent = "🔊 聽標準原音對照";
+      btnOrig.onclick = () => speakSentenceFn(0.9);
+      actions.appendChild(btnOrig);
+    }
+
+    box.appendChild(actions);
+
+    if (evalResult.passed && nextStageFn) {
+      const btnNext = document.createElement("button");
+      btnNext.type = "button";
+      btnNext.className = "pc-btn-next";
+      btnNext.textContent = `✅ 準確度 ${evalResult.pct}% 達標！進入第 3 關 ➔`;
+      btnNext.onclick = nextStageFn;
+      box.appendChild(btnNext);
+    }
+
+    box.classList.remove("hidden");
+  }
+
+  window.PronunciationCoach = {
+    PASS_THRESHOLD_PCT: PASS_THRESHOLD_PCT,
+    evaluate: evaluatePronunciation,
+    startRecording: startParallelRecording,
+    stopRecording: stopParallelRecording,
+    cancelRecording: cancelParallelRecording,
+    playMyVoice: playMyVoice,
+    renderCard: renderComparisonCard,
+    clearCard: clearComparisonCard
   };
 })();
