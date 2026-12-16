@@ -337,8 +337,8 @@
       backdrop.innerHTML = `
         <div class="lt-modal">
           <div class="lt-auth-tabs">
-            <button type="button" class="lt-auth-tab active" id="lt-tab-login" onclick="LearningTracker.switchAuthTab('login')">🔑 選擇使用者登入</button>
-            <button type="button" class="lt-auth-tab" id="lt-tab-create" onclick="LearningTracker.switchAuthTab('create')">➕ 建立新使用者</button>
+            <button type="button" class="lt-auth-tab active" id="lt-tab-create" onclick="LearningTracker.switchAuthTab('create')">➕ 建立新使用者</button>
+            <button type="button" class="lt-auth-tab" id="lt-tab-login" onclick="LearningTracker.switchAuthTab('login')">🔑 切換既有使用者</button>
           </div>
 
           <div id="lt-pane-login">
@@ -484,7 +484,7 @@
     syncAdminBarUI();
     renderTopBarAndGuard();
     if (!currentStudent && studentsList.length >= 0 && getApiUrl()) {
-      openAuthModal(studentsList.length > 0 ? "login" : "create");
+      openAuthModal("create");
     }
     showToast("🔒 已退出管理者模式，恢復一般學習排程管制。");
   }
@@ -575,8 +575,7 @@
           setRememberedUser("");
         }
         if (currentStudent && currentStudent.name === targetName) {
-          currentStudent = studentsList.length > 0 ? studentsList[0] : null;
-          if (currentStudent) setRememberedUser(currentStudent.name);
+          currentStudent = null;
         }
         showToast(`✅ 已完整刪除使用者「${targetName}」與所有學習紀錄！`, 4000);
       } else {
@@ -603,8 +602,8 @@
     const backdrop = document.getElementById("lt-auth-backdrop");
     if (!backdrop) return;
 
-    const hasExisting = studentsList && studentsList.length > 0;
-    const tab = preferTab || (hasExisting ? "login" : "create");
+    // 預設若無特別指定（例如本機沒有記住上次是誰），直接顯示「建立新使用者（create）」
+    const tab = preferTab || "create";
     switchAuthTab(tab);
 
     // 若目前已有登入使用者或處於管理者模式，允許點擊取消關閉視窗
@@ -861,11 +860,11 @@
       if (guardEl) {
         guardEl.classList.remove("hidden");
         guardIcon.textContent = "👤";
-        guardTitle.textContent = "請先登入或建立使用者";
-        guardDesc.textContent = "第一次使用可立即建立你的專屬名稱與密碼，之後會自動記住你的帳號與學習進度！";
+        guardTitle.textContent = "歡迎！請先建立帳號或登入";
+        guardDesc.textContent = "沒有記住上次的使用者時，可直接建立新帳號與密碼，建立後會自動記住你的帳號與學習進度！";
         guardActions.innerHTML = `
-          <button type="button" class="btn-primary" onclick="LearningTracker.openAuthModal('login')">🔑 選擇使用者登入</button>
-          <button type="button" class="btn-secondary" onclick="LearningTracker.openAuthModal('create')">➕ 建立新使用者</button>
+          <button type="button" class="btn-primary" onclick="LearningTracker.openAuthModal('create')">➕ 建立新使用者</button>
+          <button type="button" class="btn-secondary" onclick="LearningTracker.openAuthModal('login')">🔑 切換既有使用者</button>
         `;
       }
       return;
@@ -941,8 +940,13 @@
       studentsList = Array.isArray(data.students) ? data.students : [];
       saveStudentsCache(data.serverDate, studentsList);
 
-      // 自動載入本機記住的原使用者（若未切換且該帳號仍存在）
-      const rememberedName = getRememberedUser();
+      // 若本機曾殘留舊版範例名稱「孩子1／孩子2」，一併清除
+      try { localStorage.removeItem("kids_eng_selected_student"); } catch (e) {}
+      let rememberedName = getRememberedUser();
+      if (rememberedName === "孩子1" || rememberedName === "孩子2") {
+        setRememberedUser("");
+        rememberedName = "";
+      }
       const matched = rememberedName ? studentsList.find(s => s.name === rememberedName) : null;
 
       if (matched) {
@@ -953,7 +957,8 @@
         currentStudent = null;
         renderTopBarAndGuard();
         if (!isAdminMode) {
-          openAuthModal(studentsList.length > 0 ? "login" : "create");
+          // 沒有記住上次是誰：直接顯示 Create 建立帳號畫面
+          openAuthModal("create");
         }
       }
 

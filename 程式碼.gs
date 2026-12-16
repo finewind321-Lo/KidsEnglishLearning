@@ -377,6 +377,29 @@ function ensureSheetsInitialized(ss) {
       settingSheet.getRange("G2:G100").setNumberFormat("@");
       settingSheet.autoResizeColumns(7, 1);
     }
+
+    // 自動移除早期建立時預設寫入的範例帳號「孩子1」與「孩子2」
+    const props = PropertiesService.getScriptProperties();
+    if (props.getProperty("CLEANED_DEFAULT_KIDS_V1") !== "1") {
+      const existingVals = settingSheet.getDataRange().getValues();
+      for (let i = existingVals.length - 1; i >= 1; i--) {
+        const rowName = String(existingVals[i][0] || "").trim();
+        if (rowName === "孩子1" || rowName === "孩子2") {
+          settingSheet.deleteRow(i + 1);
+        }
+      }
+      const existingLogSheet = ss.getSheetByName("學習紀錄明細");
+      if (existingLogSheet) {
+        const logVals = existingLogSheet.getDataRange().getValues();
+        for (let j = logVals.length - 1; j >= 1; j--) {
+          const logName = String(logVals[j][1] || "").trim();
+          if (logName === "孩子1" || logName === "孩子2") {
+            existingLogSheet.deleteRow(j + 1);
+          }
+        }
+      }
+      props.setProperty("CLEANED_DEFAULT_KIDS_V1", "1");
+    }
   }
 
   // 2. 學習紀錄明細工作表
