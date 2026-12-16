@@ -332,7 +332,7 @@
           <div class="target-text" id="speak-target"></div>
           <button class="btn-mic" id="mic-btn" onclick="toggleSpeechRecognition()">🎤 開始收音</button>
           <div class="pc-mic-test-wrap">
-            <button type="button" class="btn-outline btn-sm" id="pc-mic-test-btn" onclick="if(!isRecording && window.PronunciationCoach) PronunciationCoach.toggleMicTest()">🎚️ 沒收到聲音？點此測試麥克風音量</button>
+            <button type="button" class="btn-outline btn-sm" id="pc-mic-test-btn" onclick="if(!isRecording && window.PronunciationCoach && typeof PronunciationCoach.toggleMicTest === 'function') PronunciationCoach.toggleMicTest()">🎚️ 沒收到聲音？點此測試麥克風音量</button>
             <div id="pc-mic-test-panel" class="pc-mic-test-panel hidden">
               <div id="pc-mic-device-label" style="font-weight: 800; color: #1e293b;"></div>
               <div class="pc-meter-track"><div id="pc-mic-meter-fill" class="pc-meter-fill"></div></div>
@@ -428,8 +428,8 @@
     </div>
   </div>
 
-  <script src="./config.js"></script>
-  <script src="./learning-tracker.js"></script>
+  <script src="./config.js?v=20261217v3"></script>
+  <script src="./learning-tracker.js?v=20261217v3"></script>
   <script>
     /**
      * =========================================================================
@@ -1123,7 +1123,13 @@
     let gotAudioStart = false;
     let gotSoundStart = false;
     let speechHasError = false;
-    let stopDelayTimer = null;
+    let stopWatchdogTimer = null;
+    let autoRestartTimer = null;
+
+    function isIOSBrowser() {
+      const ua = navigator.userAgent || "";
+      return /iPad|iPhone|iPod/.test(ua) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+    }
 
     function resetMicButton(label = "🎤 開始收音") {
       const micBtn = document.getElementById("mic-btn");
@@ -1133,11 +1139,35 @@
       micBtn.textContent = label;
     }
 
-    function cancelSpeechRecognition() {
-      if (stopDelayTimer) {
-        clearTimeout(stopDelayTimer);
-        stopDelayTimer = null;
+    function clearSpeechTimers() {
+      if (stopWatchdogTimer) {
+        clearTimeout(stopWatchdogTimer);
+        stopWatchdogTimer = null;
       }
+      if (autoRestartTimer) {
+        clearTimeout(autoRestartTimer);
+        autoRestartTimer = null;
+      }
+    }
+
+    function destroyActiveRecognition() {
+      if (activeRecognition) {
+        const old = activeRecognition;
+        activeRecognition = null;
+        try {
+          old.onaudiostart = null;
+          old.onsoundstart = null;
+          old.onspeechstart = null;
+          old.onresult = null;
+          old.onerror = null;
+          old.onend = null;
+          old.abort();
+        } catch (e) {}
+      }
+    }
+
+    function cancelSpeechRecognition() {
+      clearSpeechTimers();
       manualStopRequested = false;
       isRecording = false;
       sessionCommittedTranscript = "";
@@ -1146,16 +1176,10 @@
       gotAudioStart = false;
       gotSoundStart = false;
       speechHasError = false;
-      if (activeRecognition) {
-        try {
-          activeRecognition.onresult = null;
-          activeRecognition.onerror = null;
-          activeRecognition.onend = null;
-          activeRecognition.abort();
-        } catch (e) {}
-        activeRecognition = null;
+      destroyActiveRecognition();
+      if (window.PronunciationCoach && typeof PronunciationCoach.cancelRecording === "function") {
+        PronunciationCoach.cancelRecording();
       }
-      if (window.PronunciationCoach) PronunciationCoach.cancelRecording();
       resetMicButton("🎤 開始收音");
     }
 
@@ -1231,11 +1255,24 @@
         .trim();
     }
 
+    function finalizeSpeechSession() {
+      clearSpeechTimers();
+      const finalTranscript = getFullLiveTranscript();
+      destroyActiveRecognition();
+      isRecording = false;
+      manualStopRequested = false;
+      recordedFinalTranscript = "";
+      recordedInterimTranscript = "";
+      sessionCommittedTranscript = "";
+      evaluateSpeechTranscript(finalTranscript);
+    }
+
     function spawnRecognitionSegment() {
+      destroyActiveRecognition();
       const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
       const recognition = new SpeechRecognition();
       recognition.lang = "en-US";
-      recognition.continuous = true;
+      recognition.continuous = !isIOSBrowser();
       recognition.interimResults = true;
       recognition.maxAlternatives = 1;
 
@@ -1244,24 +1281,28 @@
       recordedInterimTranscript = "";
 
       recognition.onaudiostart = () => {
+        if (activeRecognition !== recognition) return;
         gotAudioStart = true;
         if (!getFullLiveTranscript()) {
-          showFeedback("speak-feedback", "🎙️ 麥克風已開啟！請靠近麥克風大聲念出句子，念完再按一次按鈕結束。", true);
+          showFeedback("speak-feedback", "🎙️ 麥克風收音中！請大聲念出英文句子，念完再按一次紅色按鈕結束。", true);
         }
       };
 
       recognition.onsoundstart = () => {
+        if (activeRecognition !== recognition) return;
         gotSoundStart = true;
         if (!getFullLiveTranscript()) {
-          showFeedback("speak-feedback", "🟢 已收到你的聲音訊號，正在辨識英文字...（念完再按一次結束）", true);
+          showFeedback("speak-feedback", "🟢 已偵測到聲音，正在辨識英文字...（念完再按一次結束）", true);
         }
       };
 
       recognition.onspeechstart = () => {
+        if (activeRecognition !== recognition) return;
         gotSoundStart = true;
       };
 
       recognition.onresult = (event) => {
+        if (activeRecognition !== recognition) return;
         gotSoundStart = true;
         let finalText = "";
         let interimText = "";
@@ -1282,14 +1323,16 @@
       };
 
       recognition.onerror = (event) => {
+        if (activeRecognition !== recognition) return;
         const err = event && event.error ? event.error : "unknown";
-        // 若使用者尚未按結束，瀏覽器因短暫停頓觸發 no-speech 時自動續聽，不中斷收音！
         if (err === "no-speech") return;
         if (err === "aborted" && !isRecording) return;
 
+        clearSpeechTimers();
         speechHasError = true;
         isRecording = false;
         manualStopRequested = false;
+        destroyActiveRecognition();
         speakAttempts++;
 
         if (err === "not-allowed" || err === "service-not-allowed") {
@@ -1313,6 +1356,7 @@
       };
 
       recognition.onend = () => {
+        if (activeRecognition !== recognition) return;
         const segmentText = [recordedFinalTranscript, recordedInterimTranscript]
           .map(s => (s || "").trim())
           .filter(Boolean)
@@ -1323,99 +1367,114 @@
         }
         recordedFinalTranscript = "";
         recordedInterimTranscript = "";
+        activeRecognition = null;
 
         if (speechHasError) {
-          activeRecognition = null;
+          clearSpeechTimers();
           isRecording = false;
           manualStopRequested = false;
           return;
         }
 
-        // 若使用者還沒按「結束」，自動無縫接續收音，不會因為停頓 4 秒就跳出沒收到聲音！
-        if (isRecording && !manualStopRequested) {
-          try {
-            spawnRecognitionSegment();
-            return;
-          } catch (e) {}
+        // 非 iOS 瀏覽器若使用者尚未按結束且因停頓自動中斷，延遲 180ms 待舊實例完全釋放後再續聽
+        if (isRecording && !manualStopRequested && !isIOSBrowser()) {
+          autoRestartTimer = setTimeout(() => {
+            autoRestartTimer = null;
+            if (!isRecording || manualStopRequested) return;
+            try {
+              spawnRecognitionSegment();
+            } catch (e) {
+              finalizeSpeechSession();
+            }
+          }, 180);
+          return;
         }
 
-        const finalTranscript = sessionCommittedTranscript.trim();
-        activeRecognition = null;
-        isRecording = false;
-        manualStopRequested = false;
-        evaluateSpeechTranscript(finalTranscript);
+        finalizeSpeechSession();
       };
 
       recognition.start();
     }
 
     function toggleSpeechRecognition() {
-      const micBtn = document.getElementById("mic-btn");
+      try {
+        const micBtn = document.getElementById("mic-btn");
 
-      // 第二次點擊：結束收音並評分（預留 320ms 緩衝避免最後一個字尾音被切掉）
-      if (isRecording) {
-        if (manualStopRequested) return;
-        manualStopRequested = true;
-        micBtn.disabled = true;
-        micBtn.textContent = "⏳ 正在收尾並比對發音...";
-        stopDelayTimer = setTimeout(() => {
-          stopDelayTimer = null;
+        // 第二次點擊：結束收音並評分（加上 1200ms 保底計時器，防止第二次測試時瀏覽器卡住不觸發 onend）
+        if (isRecording) {
+          if (manualStopRequested) {
+            finalizeSpeechSession();
+            return;
+          }
+          manualStopRequested = true;
+          if (autoRestartTimer) {
+            clearTimeout(autoRestartTimer);
+            autoRestartTimer = null;
+          }
+          micBtn.textContent = "⏳ 正在比對發音...";
+
+          stopWatchdogTimer = setTimeout(() => {
+            stopWatchdogTimer = null;
+            if (isRecording) {
+              finalizeSpeechSession();
+            }
+          }, 1200);
+
           if (activeRecognition) {
             try {
               activeRecognition.stop();
             } catch (e) {
-              const finalTranscript = getFullLiveTranscript();
-              isRecording = false;
-              manualStopRequested = false;
-              activeRecognition = null;
-              evaluateSpeechTranscript(finalTranscript);
+              finalizeSpeechSession();
             }
           } else {
-            const finalTranscript = getFullLiveTranscript();
-            isRecording = false;
-            manualStopRequested = false;
-            evaluateSpeechTranscript(finalTranscript);
+            finalizeSpeechSession();
           }
-        }, 320);
-        return;
-      }
+          return;
+        }
 
-      const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-      if (!SpeechRecognition) {
-        speakAttempts++;
-        showFeedback("speak-feedback", "❌ 此瀏覽器不支援語音辨識，請改用 Google Chrome 或 Safari，或點下方輔助按鈕進入下一關。", false);
-        document.getElementById("btn-speak-assist").classList.remove("hidden");
-        return;
-      }
+        const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+        if (!SpeechRecognition) {
+          speakAttempts++;
+          showFeedback("speak-feedback", "❌ 此瀏覽器不支援語音辨識，請改用 Google Chrome 或 Safari，或點下方輔助按鈕進入下一關。", false);
+          document.getElementById("btn-speak-assist").classList.remove("hidden");
+          return;
+        }
 
-      // 確保先關閉麥克風測試串流與語音朗讀，避免搶佔麥克風音訊通道
-      if (window.PronunciationCoach) PronunciationCoach.stopMicTest();
-      if ("speechSynthesis" in window) {
-        try { window.speechSynthesis.cancel(); } catch (e) {}
-      }
+        // 防禦性檢查：避免舊快取或殘留音訊狀態影響第二次收音
+        clearSpeechTimers();
+        destroyActiveRecognition();
+        if (window.PronunciationCoach && typeof PronunciationCoach.stopMicTest === "function") {
+          PronunciationCoach.stopMicTest();
+        }
+        if ("speechSynthesis" in window && (window.speechSynthesis.speaking || window.speechSynthesis.pending)) {
+          try { window.speechSynthesis.cancel(); } catch (e) {}
+        }
 
-      isRecording = true;
-      manualStopRequested = false;
-      sessionCommittedTranscript = "";
-      recordedFinalTranscript = "";
-      recordedInterimTranscript = "";
-      gotAudioStart = false;
-      gotSoundStart = false;
-      speechHasError = false;
+        isRecording = true;
+        manualStopRequested = false;
+        sessionCommittedTranscript = "";
+        recordedFinalTranscript = "";
+        recordedInterimTranscript = "";
+        gotAudioStart = false;
+        gotSoundStart = false;
+        speechHasError = false;
 
-      micBtn.classList.add("recording");
-      micBtn.textContent = "⏹️ 收音中...（念完再按一次結束）";
-      if (window.PronunciationCoach) PronunciationCoach.clearCard("speak-compare-box");
-      showFeedback("speak-feedback", "⏳ 正在啟動麥克風...", true);
+        micBtn.classList.add("recording");
+        micBtn.disabled = false;
+        micBtn.textContent = "⏹️ 收音中...（念完再按一次結束）";
+        if (window.PronunciationCoach && typeof PronunciationCoach.clearCard === "function") {
+          PronunciationCoach.clearCard("speak-compare-box");
+        }
+        showFeedback("speak-feedback", "⏳ 正在啟動麥克風...", true);
 
-      try {
         spawnRecognitionSegment();
       } catch (e) {
-        activeRecognition = null;
+        clearSpeechTimers();
+        destroyActiveRecognition();
         isRecording = false;
         manualStopRequested = false;
         resetMicButton("🎤 開始收音");
-        showFeedback("speak-feedback", `❌ 無法啟動麥克風：${e.message || e}`, false);
+        showFeedback("speak-feedback", `❌ 啟動收音失敗：${e && e.message ? e.message : e}`, false);
       }
     }
 
