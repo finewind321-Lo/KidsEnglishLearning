@@ -911,6 +911,9 @@
           <button type="button" class="btn-secondary" onclick="LearningTracker.openAuthModal('login')">🔑 切換既有使用者</button>
         `;
       }
+      if (typeof onStateUpdateCb === "function") {
+        onStateUpdateCb(null);
+      }
       return;
     }
 
@@ -935,12 +938,12 @@
         if (mainEl) mainEl.classList.remove("hidden");
       }
     } else if (currentPage === "EngL2") {
-      if (currentStudent.unlockedLevel < 6) {
+      if (currentStudent.completedLevel < 5 || currentStudent.unlockedLevel < 6) {
         if (mainEl) mainEl.classList.add("hidden");
         if (guardEl) {
           guardEl.classList.remove("hidden");
           guardIcon.textContent = "🔒";
-          guardTitle.textContent = "EngL2 進階闖關尚未解鎖";
+          guardTitle.textContent = "EngL2 尚未開放（需先完成 EngL1 全部 5 天）";
           guardDesc.textContent = getLockReason(6);
           guardActions.innerHTML = `
             <a href="./EngL1.html" style="padding: 11px 18px; border-radius: 10px; background: #2563eb; color: #fff; text-decoration: none; font-weight: 700;">📘 返回 EngL1 繼續闖關</a>
@@ -1031,7 +1034,14 @@
 
   function getLockReason(level) {
     if (isAdminMode) return "";
-    if (!currentStudent) return "🔒 請先登入使用者以確認學習進度。";
+    if (!currentStudent) {
+      return level === 6
+        ? "🔒 EngL2 需先登入並完成 EngL1 全部 5 天課程後才會開放喔！"
+        : "🔒 請先登入使用者以確認學習進度。";
+    }
+    if (level === 6 && currentStudent.completedLevel < 5) {
+      return `🔒 EngL2 尚未開放！必須先完成 EngL1 全部 5 天課程（目前已完成 ${Math.min(5, currentStudent.completedLevel)} / 5 天）才會開放喔！`;
+    }
     const lockInfo = currentStudent.unitLocks && currentStudent.unitLocks[level];
     if (lockInfo && lockInfo.reason) return lockInfo.reason;
     return "🔒 此單元尚未解鎖，不能提早學習喔！";
@@ -1167,7 +1177,9 @@
     },
     isLevelUnlocked: function (level) {
       if (isAdminMode) return true;
-      return Boolean(currentStudent && currentStudent.unlockedLevel >= level);
+      if (!currentStudent) return false;
+      if (level === 6 && currentStudent.completedLevel < 5) return false;
+      return currentStudent.unlockedLevel >= level;
     },
     isLevelCompleted: function (level) {
       if (isAdminMode && (!currentStudent || currentStudent.completedLevel < level)) {

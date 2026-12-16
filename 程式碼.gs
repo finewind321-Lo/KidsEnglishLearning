@@ -489,6 +489,10 @@ function buildStudentStatusFromRow(row, today) {
     }
 
     unlockedLevel = Math.min(dateCap, progressCap);
+    // 強制把關：EngL1 全部 5 天（關卡 1~5）未全部完成前，絕不開放 EngL2（關卡 6）
+    if (completedLevel < 5 && unlockedLevel >= 6) {
+      unlockedLevel = 5;
+    }
 
     if (completedLevel >= 6) {
       globalBanner = "🏆 太棒了！已完成全部 6 個單元，所有課程皆可自由複習！";
@@ -506,14 +510,18 @@ function buildStudentStatusFromRow(row, today) {
     } else {
       const scheduledDate = addDaysYMD(startDate, lv - 1);
       let reason = "";
-      if (calendarDay <= 0) {
+      if (lv === 6 && completedLevel < 5) {
+        reason = "🔒 EngL2 尚未開放！必須先將 EngL1 全部 5 天課程完成（目前已完成 " + Math.min(5, completedLevel) + " / 5 天）才會開放喔！";
+      } else if (calendarDay <= 0) {
         reason = "🔒 尚未到開始日期（" + startDate + " 才開始學習喔！）";
-      } else if (calendarDay < lv) {
-        reason = "🔒 還沒到開放日期喔！預計 " + scheduledDate + "（且完成前一關後）開放，不能提早學習！";
-      } else if (oneUnitPerDay && lastPassDate === today && completedLevel === lv - 1) {
-        reason = "🎉 今天已經完成一關囉！請先複習今日單字，下一關明天自動解鎖！";
       } else if (completedLevel < lv - 1) {
         reason = "🔒 請先完成「" + getUnitTitle(lv - 1) + "」的故事四維闖關，才能解鎖這一關！";
+      } else if (oneUnitPerDay && lastPassDate === today && completedLevel === lv - 1) {
+        reason = lv === 6
+          ? "🎉 恭喜完成 EngL1 全部 5 天！請先複習單字，EngL2 將於明天自動開放！"
+          : "🎉 今天已經完成一關囉！請先複習今日單字，下一關明天自動解鎖！";
+      } else if (calendarDay < lv) {
+        reason = "🔒 還沒到開放日期喔！預計 " + scheduledDate + "（且完成前一關後）開放，不能提早學習！";
       } else {
         reason = "🔒 尚未解鎖（預計開放日：" + scheduledDate + "）";
       }

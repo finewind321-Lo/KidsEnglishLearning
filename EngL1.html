@@ -249,8 +249,8 @@
       <a href="./EngL1.html" style="background: #2563eb; color: #ffffff;">
         📘 切換到 EngL1
       </a>
-      <a href="./EngL2.html" id="nav-engl2" style="background: #dcfce7; color: #16a34a;">
-        📗 切換到 EngL2
+      <a href="javascript:void(0)" id="nav-engl2" class="top-nav-locked" style="background: #dcfce7; color: #16a34a;" onclick="if (window.LearningTracker) LearningTracker.showLockedNotice(6); return false;">
+        🔒 EngL2（需完成 EngL1 0/5）
       </a>
     </div>
 
@@ -1470,17 +1470,21 @@
       const isAdmin = window.LearningTracker ? LearningTracker.isAdmin() : false;
       const navL2 = document.getElementById("nav-engl2");
       if (navL2) {
-        const l2Unlocked = window.LearningTracker ? LearningTracker.isLevelUnlocked(6) : Boolean(student && student.unlockedLevel >= 6);
+        const l2Unlocked = window.LearningTracker ? LearningTracker.isLevelUnlocked(6) : Boolean(student && student.completedLevel >= 5 && student.unlockedLevel >= 6);
         if (l2Unlocked) {
+          navL2.href = "./EngL2.html";
           navL2.classList.remove("top-nav-locked");
           navL2.textContent = "📗 切換到 EngL2";
           navL2.onclick = null;
         } else {
+          const doneDays = student ? Math.min(5, student.completedLevel || 0) : 0;
+          navL2.href = "javascript:void(0)";
           navL2.classList.add("top-nav-locked");
-          navL2.textContent = "🔒 EngL2（未解鎖）";
+          navL2.textContent = `🔒 EngL2（需完成 EngL1 ${doneDays}/5）`;
           navL2.onclick = (ev) => {
             ev.preventDefault();
             if (window.LearningTracker) LearningTracker.showLockedNotice(6);
+            return false;
           };
         }
       }
