@@ -15,13 +15,18 @@ const PROP_SHEET_ID = "LEARNING_SPREADSHEET_ID";
 const ADMIN_PIN = "10010227";
 
 const UNIT_CATALOG = [
-  { level: 1, code: "EngL1-Day1", title: "EngL1 Day 1｜早上起床（9 字）" },
-  { level: 2, code: "EngL1-Day2", title: "EngL1 Day 2｜客廳與家人（15 字）" },
-  { level: 3, code: "EngL1-Day3", title: "EngL1 Day 3｜廚房與水果（15 字）" },
-  { level: 4, code: "EngL1-Day4", title: "EngL1 Day 4｜浴室與清潔（11 字）" },
-  { level: 5, code: "EngL1-Day5", title: "EngL1 Day 5｜晚上睡覺（13 字）" },
-  { level: 6, code: "EngL2",      title: "EngL2｜進階日常對話四維闖關" }
+  { level: 1,  code: "EngL1-Day1", title: "EngL1 Day 1｜早上起床（9 字）" },
+  { level: 2,  code: "EngL1-Day2", title: "EngL1 Day 2｜客廳與家人（20 字）" },
+  { level: 3,  code: "EngL1-Day3", title: "EngL1 Day 3｜廚房用餐與水果（16 字）" },
+  { level: 4,  code: "EngL1-Day4", title: "EngL1 Day 4｜飯後與浴室（7 字）" },
+  { level: 5,  code: "EngL1-Day5", title: "EngL1 Day 5｜睡前時光（11 字）" },
+  { level: 6,  code: "EngL2-Day1", title: "EngL2 Day 1｜週末大掃除（13 字）" },
+  { level: 7,  code: "EngL2-Day2", title: "EngL2 Day 2｜阿公阿嬤來作客（15 字）" },
+  { level: 8,  code: "EngL2-Day3", title: "EngL2 Day 3｜廚房水果派對（12 字）" },
+  { level: 9,  code: "EngL2-Day4", title: "EngL2 Day 4｜午後遊戲與洗刷刷（11 字）" },
+  { level: 10, code: "EngL2-Day5", title: "EngL2 Day 5｜溫馨睡衣故事夜（12 字）" }
 ];
+const MAX_LEVEL = UNIT_CATALOG.length;
 
 /**
  * 【第一次設定請執行此函式】
@@ -267,7 +272,7 @@ function doPost(e) {
 
     let progressNote = "維持關卡 " + currentStatus.completedLevel;
 
-    if (eventType === "complete_unit" && unitLevel >= 1 && unitLevel <= 6) {
+    if (eventType === "complete_unit" && unitLevel >= 1 && unitLevel <= MAX_LEVEL) {
       if (!isAdminBypass && unitLevel > currentStatus.unlockedLevel) {
         return jsonResponse({
           ok: false,
@@ -349,7 +354,7 @@ function ensureSheetsInitialized(ss) {
     const headers = [
       "學生姓名",
       "開始日期 (YYYY-MM-DD)",
-      "已完成最高關卡 (0~6)",
+      "已完成最高關卡 (0~10)",
       "最後過關日期",
       "每日限過一關 (是/否)",
       "備註說明",
@@ -433,7 +438,7 @@ function ensureSheetsInitialized(ss) {
       ["1. 第一次登入建立帳號", "使用者首次開啟網頁時，可直接建立「使用者名稱」與「登入密碼」，系統會自動寫入「學生設定」並以當天為開始日期。"],
       ["2. 管理者解鎖與清除資料", "點擊網頁右上角的小勾勾並輸入管理者密碼，即可解開所有鎖定單元，並出現「清除資料」可刪除所選使用者的帳號與紀錄。"],
       ["3. 不能提早學習如何運作？", "一般模式下採用雙重把關：① 日期必須到達（從開始日期算起第 N 天） ② 前一關必須完成故事四維闖關，才會開放下一關。"],
-      ["4. 如何調整開始日期或手動跳關？", "直接在「學生設定」修改該學生的「開始日期 (YYYY-MM-DD)」或「已完成最高關卡 (0~6)」即可。"],
+      ["4. 如何調整開始日期或手動跳關？", "直接在「學生設定」修改該學生的「開始日期 (YYYY-MM-DD)」或「已完成最高關卡 (0~10)」即可。"],
       ["", ""],
       ["📚 關卡編號對照表", "單元名稱"]
     ];
@@ -465,7 +470,7 @@ function buildStudentStatusFromRow(row, today) {
   const name = String(row[0] || "").trim();
   const startDate = normalizeDateCell(row[1]) || today;
   const rawCompleted = parseInt(row[2], 10);
-  const completedLevel = isNaN(rawCompleted) ? 0 : Math.max(0, Math.min(6, rawCompleted));
+  const completedLevel = isNaN(rawCompleted) ? 0 : Math.max(0, Math.min(MAX_LEVEL, rawCompleted));
   const lastPassDate = normalizeDateCell(row[3]);
   const onePerDayText = String(row[4] == null ? "是" : row[4]).trim().toLowerCase();
   const oneUnitPerDay = !(onePerDayText === "否" || onePerDayText === "no" || onePerDayText === "false" || onePerDayText === "n");
@@ -480,22 +485,22 @@ function buildStudentStatusFromRow(row, today) {
     unlockedLevel = 0;
     globalBanner = "⏳ 尚未到達開始學習日期（" + startDate + "），目前所有單元皆未開放喔！";
   } else {
-    const dateCap = Math.min(6, calendarDay);
-    let progressCap = Math.min(6, completedLevel + 1);
+    const dateCap = Math.min(MAX_LEVEL, calendarDay);
+    let progressCap = Math.min(MAX_LEVEL, completedLevel + 1);
 
     const passedToday = (oneUnitPerDay && lastPassDate === today && completedLevel >= 1);
     if (passedToday) {
-      progressCap = Math.min(6, completedLevel);
+      progressCap = Math.min(MAX_LEVEL, completedLevel);
     }
 
     unlockedLevel = Math.min(dateCap, progressCap);
-    // 強制把關：EngL1 全部 5 天（關卡 1~5）未全部完成前，絕不開放 EngL2（關卡 6）
+    // 強制把關：EngL1 全部 5 天（關卡 1~5）未全部完成前，絕不開放 EngL2（關卡 6~10）
     if (completedLevel < 5 && unlockedLevel >= 6) {
       unlockedLevel = 5;
     }
 
-    if (completedLevel >= 6) {
-      globalBanner = "🏆 太棒了！已完成全部 6 個單元，所有課程皆可自由複習！";
+    if (completedLevel >= MAX_LEVEL) {
+      globalBanner = "🏆 太棒了！已完成 EngL1 與 EngL2 全部 10 個單元，所有課程皆可自由複習！";
     } else if (passedToday) {
       globalBanner = "🎉 今日闖關任務已完成！你可以複習已解鎖的單字與故事，下一關將於明天開放！";
     } else {
@@ -504,13 +509,13 @@ function buildStudentStatusFromRow(row, today) {
   }
 
   const unitLocks = {};
-  for (let lv = 1; lv <= 6; lv++) {
+  for (let lv = 1; lv <= MAX_LEVEL; lv++) {
     if (lv <= unlockedLevel) {
       unitLocks[lv] = { unlocked: true, completed: lv <= completedLevel, reason: "" };
     } else {
       const scheduledDate = addDaysYMD(startDate, lv - 1);
       let reason = "";
-      if (lv === 6 && completedLevel < 5) {
+      if (lv >= 6 && completedLevel < 5) {
         reason = "🔒 EngL2 尚未開放！必須先將 EngL1 全部 5 天課程完成（目前已完成 " + Math.min(5, completedLevel) + " / 5 天）才會開放喔！";
       } else if (calendarDay <= 0) {
         reason = "🔒 尚未到開始日期（" + startDate + " 才開始學習喔！）";
@@ -518,7 +523,7 @@ function buildStudentStatusFromRow(row, today) {
         reason = "🔒 請先完成「" + getUnitTitle(lv - 1) + "」的故事四維闖關，才能解鎖這一關！";
       } else if (oneUnitPerDay && lastPassDate === today && completedLevel === lv - 1) {
         reason = lv === 6
-          ? "🎉 恭喜完成 EngL1 全部 5 天！請先複習單字，EngL2 將於明天自動開放！"
+          ? "🎉 恭喜完成 EngL1 全部 5 天！請先複習單字，EngL2 Day 1 將於明天自動開放！"
           : "🎉 今天已經完成一關囉！請先複習今日單字，下一關明天自動解鎖！";
       } else if (calendarDay < lv) {
         reason = "🔒 還沒到開放日期喔！預計 " + scheduledDate + "（且完成前一關後）開放，不能提早學習！";

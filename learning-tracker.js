@@ -555,7 +555,7 @@
         studentsList.forEach(st => {
           const opt = document.createElement("option");
           opt.value = st.name;
-          opt.textContent = `${st.name}（已完成 ${st.completedLevel}/6 關｜開始：${st.startDate}）`;
+          opt.textContent = `${st.name}（已完成 ${st.completedLevel}/10 關｜開始：${st.startDate}）`;
           selectEl.appendChild(opt);
         });
         if (currentStudent && studentsList.some(s => s.name === currentStudent.name)) {
@@ -707,7 +707,7 @@
       btn.className = `lt-user-item ${st.name === selectedLoginCandidate ? "selected" : ""}`;
       const progressLabel = st.unlockedLevel <= 0
         ? `⏳ ${st.startDate} 開始`
-        : (st.completedLevel >= 6 ? "🏆 全部完成" : `進度 ${st.completedLevel}/6 關`);
+        : (st.completedLevel >= 10 ? "🏆 全部完成" : `進度 ${st.completedLevel}/10 關`);
       btn.innerHTML = `
         <span>🎓 ${escapeHtml(st.name)}</span>
         <span class="lt-student-meta">${progressLabel}</span>
@@ -917,7 +917,7 @@
       return;
     }
 
-    if (nameEl) nameEl.textContent = `${currentStudent.name}（已完成 ${currentStudent.completedLevel}/6 關）`;
+    if (nameEl) nameEl.textContent = `${currentStudent.name}（已完成 ${currentStudent.completedLevel}/10 關）`;
     if (bannerEl) bannerEl.textContent = currentStudent.banner || "";
 
     if (currentPage === "EngL1") {
@@ -1035,11 +1035,11 @@
   function getLockReason(level) {
     if (isAdminMode) return "";
     if (!currentStudent) {
-      return level === 6
+      return level >= 6
         ? "🔒 EngL2 需先登入並完成 EngL1 全部 5 天課程後才會開放喔！"
         : "🔒 請先登入使用者以確認學習進度。";
     }
-    if (level === 6 && currentStudent.completedLevel < 5) {
+    if (level >= 6 && currentStudent.completedLevel < 5) {
       return `🔒 EngL2 尚未開放！必須先完成 EngL1 全部 5 天課程（目前已完成 ${Math.min(5, currentStudent.completedLevel)} / 5 天）才會開放喔！`;
     }
     const lockInfo = currentStudent.unitLocks && currentStudent.unitLocks[level];
@@ -1175,10 +1175,15 @@
       if (!currentStudent || currentStudent.unlockedLevel <= 0) return 0;
       return Math.min(5, currentStudent.unlockedLevel);
     },
+    getMaxEngL2Day: function () {
+      if (isAdminMode) return 5;
+      if (!currentStudent || currentStudent.completedLevel < 5 || currentStudent.unlockedLevel < 6) return 0;
+      return Math.min(5, currentStudent.unlockedLevel - 5);
+    },
     isLevelUnlocked: function (level) {
       if (isAdminMode) return true;
       if (!currentStudent) return false;
-      if (level === 6 && currentStudent.completedLevel < 5) return false;
+      if (level >= 6 && currentStudent.completedLevel < 5) return false;
       return currentStudent.unlockedLevel >= level;
     },
     isLevelCompleted: function (level) {
