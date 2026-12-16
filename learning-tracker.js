@@ -261,6 +261,21 @@
         border: none; background: #16a34a; color: #ffffff; font-size: 0.96rem;
         font-weight: 800; cursor: pointer; box-shadow: 0 3px 10px rgba(22, 163, 74, 0.25);
       }
+      .pc-mic-test-wrap {
+        margin-top: 8px; text-align: center;
+      }
+      .pc-mic-test-panel {
+        margin-top: 8px; padding: 10px 12px; border-radius: 10px;
+        background: #f1f5f9; border: 1px solid #cbd5e1; text-align: left; font-size: 0.82rem;
+      }
+      .pc-meter-track {
+        width: 100%; height: 12px; background: #e2e8f0; border-radius: 999px;
+        overflow: hidden; margin: 6px 0;
+      }
+      .pc-meter-fill {
+        height: 100%; width: 0%; background: linear-gradient(90deg, #22c55e, #16a34a);
+        transition: width 0.06s linear; border-radius: 999px;
+      }
 
       /* 天數鎖定與完成樣式 */
       .day-btn.locked {
@@ -1413,67 +1428,31 @@
   }
 
   function startParallelRecording() {
-    revokeLastRecording();
-    // iOS Safari 同時開啟 getUserMedia 與 webkitSpeechRecognition 會搶佔音訊工作階段，故僅在非 iOS 啟用同步錄音回放
-    if (isIOSDevice()) return;
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || typeof window.MediaRecorder === "undefined") {
-      return;
-    }
-
-    audioChunks = [];
-    navigator.mediaDevices.getUserMedia({ audio: true }).then(stream => {
-      mediaStream = stream;
-      try {
-        const recorder = new MediaRecorder(stream);
-        mediaRecorder = recorder;
-        recorder.ondataavailable = (ev) => {
-          if (ev.data && ev.data.size > 0) audioChunks.push(ev.data);
-        };
-        recorder.onstop = () => {
-          if (audioChunks.length > 0) {
-            const mime = recorder.mimeType || "audio/webm";
-            const blob = new Blob(audioChunks, { type: mime });
-            lastRecordingUrl = URL.createObjectURL(blob);
-          }
-          killStreamTracks();
-        };
-        recorder.start();
-      } catch (e) {
-        killStreamTracks();
-      }
-    }).catch(() => {});
+    // 重要修正：不可在 SpeechRecognition 進行時同時呼叫 getUserMedia，
+    // 否則在 Windows Chrome / Edge 與 iOS 上會搶佔音訊輸入串流導致語音辨識收不到聲音！
+    stopMicTest();
   }
 
   function stopParallelRecording() {
-    return new Promise((resolve) => {
-      if (!mediaRecorder || mediaRecorder.state === "inactive") {
-        killStreamTracks();
-        resolve(lastRecordingUrl);
-        return;
-      }
-      let settled = false;
-      const finish = () => {
-        if (settled) return;
-        settled = true;
-        killStreamTracks();
-        mediaRecorder = null;
-        resolve(lastRecordingUrl);
-      };
-      const prevStop = mediaRecorder.onstop;
-      mediaRecorder.onstop = (ev) => {
-        if (typeof prevStop === "function") prevStop(ev);
-        finish();
-      };
-      try {
-        mediaRecorder.stop();
-      } catch (e) {
-        finish();
-      }
-      setTimeout(finish, 350);
-    });
+    return Promise.resolve("");
   }
 
   function cancelParallelRecording() {
+    stopMicTest();
+  }
+
+  // ================= 獨立麥克風音量與裝置檢測工具（不與語音辨識同時執行） =================
+  let testAudioCtx = null;
+  let testAnalyser = null;
+  let testRafId = null;
+  let isTestingMic = false;
+
+  function stopMicTest() {
+    isTestingMic = false;
+    if (testRafId) {
+      cancelAnimationFrame(testRafId);
+      testRafId = null;
+    }
     if (mediaRecorder && mediaRecorder.state !== "inactive") {
       try {
         mediaRecorder.onstop = null;
@@ -1481,9 +1460,89 @@
       } catch (e) {}
     }
     mediaRecorder = null;
-    audioChunks = [];
     killStreamTracks();
-    revokeLastRecording();
+    if (testAudioCtx) {
+      try { testAudioCtx.close(); } catch (e) {}
+      testAudioCtx = null;
+    }
+    testAnalyser = null;
+    const panel = document.getElementById("pc-mic-test-panel");
+    const btn = document.getElementById("pc-mic-test-btn");
+    if (panel) panel.classList.add("hidden");
+    if (btn) btn.textContent = "🎚️ 沒收到聲音？點此測試麥克風音量";
+  }
+
+  async function toggleMicTest() {
+    if (isTestingMic) {
+      stopMicTest();
+      return;
+    }
+
+    const panel = document.getElementById("pc-mic-test-panel");
+    const btn = document.getElementById("pc-mic-test-btn");
+    const labelEl = document.getElementById("pc-mic-device-label");
+    const fillEl = document.getElementById("pc-mic-meter-fill");
+    const tipEl = document.getElementById("pc-mic-meter-tip");
+
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      showToast("❌ 此瀏覽器不支援麥克風硬體測試，請確認使用 HTTPS 網址與 Chrome / Safari。");
+      return;
+    }
+
+    try {
+      revokeLastRecording();
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      mediaStream = stream;
+      isTestingMic = true;
+
+      const track = stream.getAudioTracks()[0];
+      const deviceName = (track && track.label) ? track.label : "預設麥克風";
+      if (panel) panel.classList.remove("hidden");
+      if (btn) btn.textContent = "⏹️ 結束麥克風測試（測試完再按上方開始收音）";
+      if (labelEl) labelEl.textContent = `🎙️ 目前使用裝置：${deviceName}`;
+      if (tipEl) tipEl.textContent = "請對著麥克風說話，觀察下方綠色音量條是否會跳動...";
+
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      const ctx = new AudioCtx();
+      testAudioCtx = ctx;
+      if (ctx.state === "suspended") {
+        try { await ctx.resume(); } catch (e) {}
+      }
+      const source = ctx.createMediaStreamSource(stream);
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 256;
+      source.connect(analyser);
+      testAnalyser = analyser;
+
+      const dataArr = new Uint8Array(analyser.frequencyBinCount);
+      let maxSeen = 0;
+
+      const tick = () => {
+        if (!isTestingMic || !testAnalyser) return;
+        testAnalyser.getByteTimeDomainData(dataArr);
+        let sumSq = 0;
+        for (let i = 0; i < dataArr.length; i++) {
+          const v = (dataArr[i] - 128) / 128;
+          sumSq += v * v;
+        }
+        const rms = Math.sqrt(sumSq / dataArr.length);
+        const pct = Math.min(100, Math.round(rms * 320));
+        if (pct > maxSeen) maxSeen = pct;
+        if (fillEl) fillEl.style.width = `${pct}%`;
+        if (tipEl) {
+          if (maxSeen >= 12) {
+            tipEl.innerHTML = `<span style="color:#15803d;font-weight:800;">✅ 麥克風收音正常！（最高音量 ${maxSeen}%）</span> 請先點「結束麥克風測試」，再點上方紅色「🎤 開始收音」念英文。（若仍無法辨識文字，請確認使用 <strong>Google Chrome</strong> 或 <strong>Safari</strong>，勿用無語音服務的瀏覽器）`;
+          } else {
+            tipEl.innerHTML = `<span style="color:#b91c1c;font-weight:700;">⚠️ 目前音量極小（${pct}%）</span>：若說話時綠條完全不動，代表電腦選錯麥克風或被靜音，請點網址列左側圖示或系統音效設定切換麥克風！`;
+          }
+        }
+        testRafId = requestAnimationFrame(tick);
+      };
+      tick();
+    } catch (err) {
+      stopMicTest();
+      showToast("❌ 無法開啟麥克風：" + (err.message || err), 4500);
+    }
   }
 
   function playMyVoice() {
@@ -1590,6 +1649,8 @@
     startRecording: startParallelRecording,
     stopRecording: stopParallelRecording,
     cancelRecording: cancelParallelRecording,
+    toggleMicTest: toggleMicTest,
+    stopMicTest: stopMicTest,
     playMyVoice: playMyVoice,
     renderCard: renderComparisonCard,
     clearCard: clearComparisonCard

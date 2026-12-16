@@ -331,6 +331,14 @@
           <div style="font-weight: 700; margin-bottom: 6px;">🎙️ 第 2 關：跟讀發音（準確度 ≥ 73% 過關）</div>
           <div class="target-text" id="speak-target"></div>
           <button class="btn-mic" id="mic-btn" onclick="toggleSpeechRecognition()">🎤 開始收音</button>
+          <div class="pc-mic-test-wrap">
+            <button type="button" class="btn-outline btn-sm" id="pc-mic-test-btn" onclick="if(!isRecording && window.PronunciationCoach) PronunciationCoach.toggleMicTest()">🎚️ 沒收到聲音？點此測試麥克風音量</button>
+            <div id="pc-mic-test-panel" class="pc-mic-test-panel hidden">
+              <div id="pc-mic-device-label" style="font-weight: 800; color: #1e293b;"></div>
+              <div class="pc-meter-track"><div id="pc-mic-meter-fill" class="pc-meter-fill"></div></div>
+              <div id="pc-mic-meter-tip"></div>
+            </div>
+          </div>
           <div id="speak-feedback" class="feedback hidden"></div>
           <div id="speak-compare-box" class="pc-box hidden"></div>
           <button class="btn-warning w-full hidden" id="btn-speak-assist" style="margin-top: 8px;" onclick="nextStage()">👏 已練習 3 次，輔助進入第 3 關 ➔</button>
@@ -1108,23 +1116,35 @@
 
     let activeRecognition = null;
     let isRecording = false;
+    let manualStopRequested = false;
+    let sessionCommittedTranscript = "";
     let recordedFinalTranscript = "";
     let recordedInterimTranscript = "";
-    let shouldEvaluateOnEnd = false;
+    let gotAudioStart = false;
+    let gotSoundStart = false;
     let speechHasError = false;
+    let stopDelayTimer = null;
 
     function resetMicButton(label = "🎤 開始收音") {
       const micBtn = document.getElementById("mic-btn");
       if (!micBtn) return;
       micBtn.classList.remove("recording");
+      micBtn.disabled = false;
       micBtn.textContent = label;
     }
 
     function cancelSpeechRecognition() {
-      shouldEvaluateOnEnd = false;
+      if (stopDelayTimer) {
+        clearTimeout(stopDelayTimer);
+        stopDelayTimer = null;
+      }
+      manualStopRequested = false;
       isRecording = false;
+      sessionCommittedTranscript = "";
       recordedFinalTranscript = "";
       recordedInterimTranscript = "";
+      gotAudioStart = false;
+      gotSoundStart = false;
       speechHasError = false;
       if (activeRecognition) {
         try {
@@ -1146,7 +1166,15 @@
       if (!transcript) {
         speakAttempts++;
         if (window.PronunciationCoach) PronunciationCoach.clearCard("speak-compare-box");
-        showFeedback("speak-feedback", `❌ 沒有收到聲音（第 ${speakAttempts} 次嘗試），請按「開始收音」靠近麥克風念出句子，念完再按一次結束！`, false);
+        let diagMsg = "";
+        if (!gotAudioStart) {
+          diagMsg = `❌ 瀏覽器未能啟動麥克風串流（第 ${speakAttempts} 次）。請檢查網址列左側權限，或點上方「🎚️ 測試麥克風音量」確認。`;
+        } else if (!gotSoundStart) {
+          diagMsg = `❌ 麥克風已開啟，但音量為 0（第 ${speakAttempts} 次）！可能系統選錯麥克風或被靜音，請點上方「🎚️ 測試麥克風音量」看綠條是否會動。`;
+        } else {
+          diagMsg = `❌ 有偵測到聲音，但瀏覽器未轉出英文字（第 ${speakAttempts} 次）。請確認使用 Google Chrome 或 Safari（勿用 Edge / Brave / LINE 內建瀏覽器），並念完停半秒再按結束！`;
+        }
+        showFeedback("speak-feedback", diagMsg, false);
         if (speakAttempts >= 3) document.getElementById("btn-speak-assist").classList.remove("hidden");
         resetMicButton("🎤 再念一次");
         return;
@@ -1195,37 +1223,16 @@
       }
     }
 
-    function toggleSpeechRecognition() {
-      const micBtn = document.getElementById("mic-btn");
+    function getFullLiveTranscript() {
+      return [sessionCommittedTranscript, recordedFinalTranscript, recordedInterimTranscript]
+        .map(s => (s || "").trim())
+        .filter(Boolean)
+        .join(" ")
+        .trim();
+    }
 
-      // 再按一次：結束收音並評分
-      if (isRecording && activeRecognition) {
-        shouldEvaluateOnEnd = true;
-        micBtn.textContent = "⏳ 正在結束收音並評分...";
-        try {
-          activeRecognition.stop();
-        } catch (e) {
-          const transcript = (recordedFinalTranscript + " " + recordedInterimTranscript).trim();
-          isRecording = false;
-          activeRecognition = null;
-          evaluateSpeechTranscript(transcript);
-        }
-        return;
-      }
-
+    function spawnRecognitionSegment() {
       const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-      if (!SpeechRecognition) {
-        speakAttempts++;
-        showFeedback("speak-feedback", "❌ 此瀏覽器不支援語音辨識，請改用 Chrome / Safari 或點下方輔助按鈕進入下一關。", false);
-        document.getElementById("btn-speak-assist").classList.remove("hidden");
-        return;
-      }
-
-      // 先停止語音朗讀，避免音訊裝置衝突（尤其 iOS / iPad）
-      if ("speechSynthesis" in window) {
-        try { window.speechSynthesis.cancel(); } catch (e) {}
-      }
-
       const recognition = new SpeechRecognition();
       recognition.lang = "en-US";
       recognition.continuous = true;
@@ -1233,18 +1240,29 @@
       recognition.maxAlternatives = 1;
 
       activeRecognition = recognition;
-      isRecording = true;
       recordedFinalTranscript = "";
       recordedInterimTranscript = "";
-      shouldEvaluateOnEnd = true;
-      speechHasError = false;
 
-      micBtn.classList.add("recording");
-      micBtn.textContent = "⏹️ 收音中...（念完再按一次結束）";
-      if (window.PronunciationCoach) PronunciationCoach.clearCard("speak-compare-box");
-      showFeedback("speak-feedback", "🎙️ 正在收音，請念出句子，念完請再按一次按鈕結束。", true);
+      recognition.onaudiostart = () => {
+        gotAudioStart = true;
+        if (!getFullLiveTranscript()) {
+          showFeedback("speak-feedback", "🎙️ 麥克風已開啟！請靠近麥克風大聲念出句子，念完再按一次按鈕結束。", true);
+        }
+      };
+
+      recognition.onsoundstart = () => {
+        gotSoundStart = true;
+        if (!getFullLiveTranscript()) {
+          showFeedback("speak-feedback", "🟢 已收到你的聲音訊號，正在辨識英文字...（念完再按一次結束）", true);
+        }
+      };
+
+      recognition.onspeechstart = () => {
+        gotSoundStart = true;
+      };
 
       recognition.onresult = (event) => {
+        gotSoundStart = true;
         let finalText = "";
         let interimText = "";
         for (let i = 0; i < event.results.length; i++) {
@@ -1257,69 +1275,145 @@
         }
         recordedFinalTranscript = finalText.trim();
         recordedInterimTranscript = interimText.trim();
-        const preview = (recordedFinalTranscript + " " + recordedInterimTranscript).trim();
+        const preview = getFullLiveTranscript();
         if (preview) {
-          showFeedback("speak-feedback", `🎙️ 收音中：「${preview}」（念完再按一次結束）`, true);
+          showFeedback("speak-feedback", `🟢 聽到：「${preview}」（念完請再按一次按鈕結束）`, true);
         }
       };
 
       recognition.onerror = (event) => {
         const err = event && event.error ? event.error : "unknown";
-        if (err === "aborted" && !shouldEvaluateOnEnd) return;
-
-        // 若已經有收到文字，忽略尾端的 no-speech
-        const currentTranscript = (recordedFinalTranscript + " " + recordedInterimTranscript).trim();
-        if (err === "no-speech" && currentTranscript) return;
+        // 若使用者尚未按結束，瀏覽器因短暫停頓觸發 no-speech 時自動續聽，不中斷收音！
+        if (err === "no-speech") return;
+        if (err === "aborted" && !isRecording) return;
 
         speechHasError = true;
-        shouldEvaluateOnEnd = false;
+        isRecording = false;
+        manualStopRequested = false;
         speakAttempts++;
-        if (window.PronunciationCoach) PronunciationCoach.cancelRecording();
 
         if (err === "not-allowed" || err === "service-not-allowed") {
           showFeedback(
             "speak-feedback",
-            `❌ 麥克風權限被阻擋（${err}）。若是在 Google Apps Script 網頁內開啟，Google 的安全框架（iframe）會限制麥克風收音；建議改以一般網頁開啟，或直接點下方輔助按鈕過關。`,
+            `❌ 麥克風權限被阻擋（${err}），請點網址列左側鎖頭允許麥克風權限，或點下方輔助按鈕過關。`,
             false
           );
           document.getElementById("btn-speak-assist").classList.remove("hidden");
         } else if (err === "audio-capture") {
-          showFeedback("speak-feedback", "❌ 找不到可用麥克風（audio-capture），請檢查裝置與瀏覽器權限設定。", false);
+          showFeedback("speak-feedback", "❌ 找不到可用麥克風（audio-capture），請檢查電腦／手機麥克風裝置設定。", false);
           if (speakAttempts >= 3) document.getElementById("btn-speak-assist").classList.remove("hidden");
         } else if (err === "network") {
-          showFeedback("speak-feedback", "❌ 語音辨識網路連線失敗（network），請確認網路正常後再試。", false);
+          showFeedback("speak-feedback", "❌ 瀏覽器語音辨識網路服務連線失敗（network），請確認使用 Google Chrome 或 Safari 且網路正常。", false);
           if (speakAttempts >= 3) document.getElementById("btn-speak-assist").classList.remove("hidden");
         } else {
-          showFeedback("speak-feedback", `❌ 沒有清楚收到聲音（${err}，第 ${speakAttempts} 次嘗試），請再試一次！`, false);
+          showFeedback("speak-feedback", `❌ 收音發生錯誤（${err}，第 ${speakAttempts} 次嘗試），請再試一次！`, false);
           if (speakAttempts >= 3) document.getElementById("btn-speak-assist").classList.remove("hidden");
         }
+        resetMicButton("🎤 再念一次");
       };
 
-      recognition.onend = async () => {
-        const transcript = (recordedFinalTranscript + " " + recordedInterimTranscript).trim();
-        const evaluateNow = shouldEvaluateOnEnd && !speechHasError;
+      recognition.onend = () => {
+        const segmentText = [recordedFinalTranscript, recordedInterimTranscript]
+          .map(s => (s || "").trim())
+          .filter(Boolean)
+          .join(" ")
+          .trim();
+        if (segmentText) {
+          sessionCommittedTranscript = [sessionCommittedTranscript, segmentText].filter(Boolean).join(" ").trim();
+        }
+        recordedFinalTranscript = "";
+        recordedInterimTranscript = "";
+
+        if (speechHasError) {
+          activeRecognition = null;
+          isRecording = false;
+          manualStopRequested = false;
+          return;
+        }
+
+        // 若使用者還沒按「結束」，自動無縫接續收音，不會因為停頓 4 秒就跳出沒收到聲音！
+        if (isRecording && !manualStopRequested) {
+          try {
+            spawnRecognitionSegment();
+            return;
+          } catch (e) {}
+        }
+
+        const finalTranscript = sessionCommittedTranscript.trim();
         activeRecognition = null;
         isRecording = false;
-        shouldEvaluateOnEnd = false;
-
-        if (window.PronunciationCoach) {
-          await PronunciationCoach.stopRecording();
-        }
-
-        if (evaluateNow) {
-          evaluateSpeechTranscript(transcript);
-        } else {
-          resetMicButton("🎤 再念一次");
-        }
+        manualStopRequested = false;
+        evaluateSpeechTranscript(finalTranscript);
       };
 
+      recognition.start();
+    }
+
+    function toggleSpeechRecognition() {
+      const micBtn = document.getElementById("mic-btn");
+
+      // 第二次點擊：結束收音並評分（預留 320ms 緩衝避免最後一個字尾音被切掉）
+      if (isRecording) {
+        if (manualStopRequested) return;
+        manualStopRequested = true;
+        micBtn.disabled = true;
+        micBtn.textContent = "⏳ 正在收尾並比對發音...";
+        stopDelayTimer = setTimeout(() => {
+          stopDelayTimer = null;
+          if (activeRecognition) {
+            try {
+              activeRecognition.stop();
+            } catch (e) {
+              const finalTranscript = getFullLiveTranscript();
+              isRecording = false;
+              manualStopRequested = false;
+              activeRecognition = null;
+              evaluateSpeechTranscript(finalTranscript);
+            }
+          } else {
+            const finalTranscript = getFullLiveTranscript();
+            isRecording = false;
+            manualStopRequested = false;
+            evaluateSpeechTranscript(finalTranscript);
+          }
+        }, 320);
+        return;
+      }
+
+      const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+      if (!SpeechRecognition) {
+        speakAttempts++;
+        showFeedback("speak-feedback", "❌ 此瀏覽器不支援語音辨識，請改用 Google Chrome 或 Safari，或點下方輔助按鈕進入下一關。", false);
+        document.getElementById("btn-speak-assist").classList.remove("hidden");
+        return;
+      }
+
+      // 確保先關閉麥克風測試串流與語音朗讀，避免搶佔麥克風音訊通道
+      if (window.PronunciationCoach) PronunciationCoach.stopMicTest();
+      if ("speechSynthesis" in window) {
+        try { window.speechSynthesis.cancel(); } catch (e) {}
+      }
+
+      isRecording = true;
+      manualStopRequested = false;
+      sessionCommittedTranscript = "";
+      recordedFinalTranscript = "";
+      recordedInterimTranscript = "";
+      gotAudioStart = false;
+      gotSoundStart = false;
+      speechHasError = false;
+
+      micBtn.classList.add("recording");
+      micBtn.textContent = "⏹️ 收音中...（念完再按一次結束）";
+      if (window.PronunciationCoach) PronunciationCoach.clearCard("speak-compare-box");
+      showFeedback("speak-feedback", "⏳ 正在啟動麥克風...", true);
+
       try {
-        recognition.start();
-        if (window.PronunciationCoach) PronunciationCoach.startRecording();
+        spawnRecognitionSegment();
       } catch (e) {
         activeRecognition = null;
         isRecording = false;
-        shouldEvaluateOnEnd = false;
+        manualStopRequested = false;
         resetMicButton("🎤 開始收音");
         showFeedback("speak-feedback", `❌ 無法啟動麥克風：${e.message || e}`, false);
       }
