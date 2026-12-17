@@ -1,4 +1,4 @@
-# 只推送 GAS 後端所需檔案，靜態前端交由 GitHub Pages 託管
-*
+# 只推送 GAS 後端所需檔案，所有子目錄與靜態前端皆交由 GitHub Pages 託管
+**
 !appsscript.json
 !程式碼.gs
