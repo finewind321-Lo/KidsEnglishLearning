@@ -146,6 +146,9 @@
   }
 
   function switchTab(tab) {
+    if (tab !== activeTab && window.SpeechEngine) {
+      window.SpeechEngine.cancelRecognition();
+    }
     activeTab = tab;
     ["story", "vocab", "practice"].forEach(t => {
       document.getElementById(`tab-${t}`).classList.toggle("active", t === tab);
@@ -162,7 +165,9 @@
     storyUnlocked = window.LearningTracker ? window.LearningTracker.isLevelCompleted(getUnitLevelForDay(selectedDay)) : false;
     if (window.LearningTracker) window.LearningTracker.resetSpeechScores();
     renderDayControls();
-    renderStoryTab();
+    if (!(window.SpeechEngine && window.SpeechEngine.isRecording())) {
+      renderStoryTab();
+    }
     renderVocab();
     if (activeTab === "practice") nextQuizQuestion();
     else quizTarget = null;
@@ -453,6 +458,9 @@
   function handleListenClick(rate) {
     const item = getCurrentFourItem();
     if (!item) return;
+    if (window.SpeechEngine && window.SpeechEngine.isRecording()) {
+      window.SpeechEngine.cancelRecognition();
+    }
     speakText(item.en, rate);
     if (fourStage === 0 && !hasListened) {
       hasListened = true;
@@ -660,7 +668,9 @@
     }
 
     renderDayControls();
-    renderStoryTab();
+    if (!(window.SpeechEngine && window.SpeechEngine.isRecording())) {
+      renderStoryTab();
+    }
     renderVocab();
   }
 
@@ -704,7 +714,9 @@
     });
   } else {
     renderDayControls();
-    renderStoryTab();
+    if (!(window.SpeechEngine && window.SpeechEngine.isRecording())) {
+      renderStoryTab();
+    }
     renderVocab();
   }
 })();

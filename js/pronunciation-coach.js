@@ -19,6 +19,8 @@
   let testAnalyser = null;
   let testRafId = null;
   let isTestingMic = false;
+  let isStartingMicTest = false;
+  let micTestSessionId = 0;
 
   function notify(msg, ms) {
     if (window.LearningTracker && typeof window.LearningTracker.showToast === "function") {
@@ -172,15 +174,18 @@
   }
 
   function stopMicTest() {
+    micTestSessionId++;
     isTestingMic = false;
+    isStartingMicTest = false;
     if (testRafId) {
       cancelAnimationFrame(testRafId);
       testRafId = null;
     }
     killStreamTracks();
     if (testAudioCtx) {
-      try { testAudioCtx.close(); } catch (e) {}
+      const ctxToClose = testAudioCtx;
       testAudioCtx = null;
+      try { ctxToClose.close(); } catch (e) {}
     }
     testAnalyser = null;
     const panel = document.getElementById("pc-mic-test-panel");
@@ -190,7 +195,7 @@
   }
 
   async function toggleMicTest() {
-    if (isTestingMic) {
+    if (isTestingMic || isStartingMicTest) {
       stopMicTest();
       return;
     }
@@ -206,9 +211,34 @@
       return;
     }
 
+    const mySession = ++micTestSessionId;
+    isStartingMicTest = true;
+    if (btn) btn.textContent = "⏳ 正在開啟麥克風測試...（再點一次可取消）";
+
+    // 在使用者點擊手勢內同步建立 AudioContext，避免 iOS Safari 因 await 遺失手勢而維持 suspended
+    let ctx = null;
+    try {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (AudioCtx) {
+        ctx = new AudioCtx();
+        testAudioCtx = ctx;
+        if (ctx.state === "suspended") {
+          ctx.resume().catch(() => {});
+        }
+      }
+    } catch (e) {}
+
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+
+      // 若等待權限期間已被取消或啟動了正式收音，立刻釋放剛取得的串流避免搶佔麥克風
+      if (mySession !== micTestSessionId) {
+        try { stream.getTracks().forEach(t => t.stop()); } catch (e) {}
+        return;
+      }
+
       mediaStream = stream;
+      isStartingMicTest = false;
       isTestingMic = true;
 
       const track = stream.getAudioTracks()[0];
@@ -218,12 +248,16 @@
       if (labelEl) labelEl.textContent = `🎙️ 目前使用裝置：${deviceName}`;
       if (tipEl) tipEl.textContent = "請對著麥克風說話，觀察下方綠色音量條是否會跳動...";
 
-      const AudioCtx = window.AudioContext || window.webkitAudioContext;
-      const ctx = new AudioCtx();
-      testAudioCtx = ctx;
+      if (!ctx) {
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        ctx = new AudioCtx();
+        testAudioCtx = ctx;
+      }
       if (ctx.state === "suspended") {
         try { await ctx.resume(); } catch (e) {}
       }
+      if (mySession !== micTestSessionId) return;
+
       const source = ctx.createMediaStreamSource(stream);
       const analyser = ctx.createAnalyser();
       analyser.fftSize = 256;
@@ -234,7 +268,7 @@
       let maxSeen = 0;
 
       const tick = () => {
-        if (!isTestingMic || !testAnalyser) return;
+        if (!isTestingMic || !testAnalyser || mySession !== micTestSessionId) return;
         testAnalyser.getByteTimeDomainData(dataArr);
         let sumSq = 0;
         for (let i = 0; i < dataArr.length; i++) {
@@ -256,8 +290,10 @@
       };
       tick();
     } catch (err) {
-      stopMicTest();
-      notify("❌ 無法開啟麥克風：" + (err.message || err), 4500);
+      if (mySession === micTestSessionId) {
+        stopMicTest();
+        notify("❌ 無法開啟麥克風：" + (err.message || err), 4500);
+      }
     }
   }
 
@@ -331,6 +367,7 @@
   window.PronunciationCoach = {
     PASS_THRESHOLD_PCT: PASS_THRESHOLD_PCT,
     evaluate: evaluatePronunciation,
+    isMicTesting: function () { return isTestingMic || isStartingMicTest; },
     toggleMicTest: toggleMicTest,
     stopMicTest: stopMicTest,
     cancelRecording: stopMicTest,
