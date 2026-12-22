@@ -9,11 +9,16 @@
   let speakTimer = null;
 
   let activeRecognition = null;
+  let activeMediaRecorder = null;
+  let activeMediaStream = null;
+  let activeMediaChunks = [];
+  let activeMediaMimeType = "audio/mp4";
+  let mediaMaxTimer = null;
+  let recordingSessionId = 0;
   let isRecording = false;
   let isStopping = false;
   let isCoolingDown = false;
   let isPreparingStart = false;
-  let iosHasCompletedOnce = false;
   let recordingStartedAt = 0;
   let lastRecordingDurationMs = 0;
   let recordedFinalTranscript = "";
@@ -35,6 +40,60 @@
   function isMobileDevice() {
     const ua = navigator.userAgent || "";
     return /Android|iPad|iPhone|iPod|Mobile/i.test(ua) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+  }
+
+  function getGasApiUrl() {
+    const cfgUrl = (window.APP_CONFIG && window.APP_CONFIG.GAS_API_URL) ? String(window.APP_CONFIG.GAS_API_URL).trim() : "";
+    if (cfgUrl) return cfgUrl;
+    try { return (localStorage.getItem("kids_eng_gas_api_url") || "").trim(); } catch (e) { return ""; }
+  }
+
+  function shouldUseCloudMediaRecorder() {
+    return (
+      isIOSDevice() &&
+      Boolean(getGasApiUrl()) &&
+      Boolean(navigator.mediaDevices && navigator.mediaDevices.getUserMedia) &&
+      typeof window.MediaRecorder === "function"
+    );
+  }
+
+  function pickBestRecorderMimeType() {
+    if (typeof window.MediaRecorder !== "function" || typeof window.MediaRecorder.isTypeSupported !== "function") {
+      return "";
+    }
+    const candidates = [
+      "audio/mp4",
+      "audio/webm;codecs=opus",
+      "audio/webm",
+      "audio/aac",
+      "audio/ogg;codecs=opus"
+    ];
+    for (let i = 0; i < candidates.length; i++) {
+      try {
+        if (window.MediaRecorder.isTypeSupported(candidates[i])) return candidates[i];
+      } catch (e) {}
+    }
+    return "";
+  }
+
+  function stopActiveMediaTracks() {
+    if (activeMediaStream) {
+      try { activeMediaStream.getTracks().forEach(t => t.stop()); } catch (e) {}
+      activeMediaStream = null;
+    }
+  }
+
+  function blobToBase64(blob) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onloadend = () => {
+        const res = String(reader.result || "");
+        const idx = res.indexOf(",");
+        resolve(idx >= 0 ? res.slice(idx + 1) : res);
+      };
+      reader.onerror = () => reject(new Error("讀取錄音檔失敗"));
+      reader.readAsDataURL(blob);
+    });
   }
 
   // ================= TTS 語音朗讀 =================
@@ -150,9 +209,14 @@
       clearTimeout(startDelayTimer);
       startDelayTimer = null;
     }
+    if (mediaMaxTimer) {
+      clearTimeout(mediaMaxTimer);
+      mediaMaxTimer = null;
+    }
   }
 
   function cancelRecognition() {
+    recordingSessionId++;
     clearSpeechTimers();
     isRecording = false;
     isStopping = false;
@@ -165,6 +229,18 @@
     gotAudioStart = false;
     gotSoundStart = false;
     speechHasError = false;
+    if (activeMediaRecorder) {
+      const oldRec = activeMediaRecorder;
+      activeMediaRecorder = null;
+      activeMediaChunks = [];
+      try {
+        oldRec.ondataavailable = null;
+        oldRec.onstop = null;
+        oldRec.onerror = null;
+        if (oldRec.state !== "inactive") oldRec.stop();
+      } catch (e) {}
+    }
+    stopActiveMediaTracks();
     if (activeRecognition) {
       const old = activeRecognition;
       activeRecognition = null;
@@ -193,10 +269,6 @@
   function setStageAttempts(count) {
     speakAttempts = Math.max(0, Number(count) || 0);
     revealAssistIfNeeded();
-  }
-
-  function needsIosFreshReset() {
-    return isIOSDevice() && iosHasCompletedOnce;
   }
 
   function getFullLiveTranscript() {
@@ -249,7 +321,7 @@
       }
       ctx.showFeedback("speak-feedback", diagMsg, false);
       revealAssistIfNeeded();
-      resetMicButton(needsIosFreshReset() ? "🎤 重置麥克風再念一次" : "🎤 再念一次", true);
+      resetMicButton("🎤 再念一次", true);
       return;
     }
 
@@ -274,7 +346,7 @@
           `✅ 發音達標！聽到：「${bestTranscript}」（準確度 ${evalRes.pct}%，門檻 ${evalRes.thresholdPct}%）`,
           true
         );
-        resetMicButton(needsIosFreshReset() ? "🎤 重置麥克風再挑戰" : "🎤 想挑戰更高分可再念一次", true);
+        resetMicButton("🎤 想挑戰更高分可再念一次", true);
       } else {
         speakAttempts++;
         ctx.showFeedback(
@@ -283,7 +355,7 @@
           false
         );
         revealAssistIfNeeded();
-        resetMicButton(needsIosFreshReset() ? "🎤 重置麥克風再念一次" : "🎤 再念一次", true);
+        resetMicButton("🎤 再念一次", true);
       }
 
       window.PronunciationCoach.renderCard("speak-compare-box", evalRes, {
@@ -344,7 +416,6 @@
       recognition.onaudiostart = () => {
         if (activeRecognition !== recognition) return;
         gotAudioStart = true;
-        if (isIOSDevice()) iosHasCompletedOnce = true;
         if (!getFullLiveTranscript()) {
           ctx.showFeedback("speak-feedback", `🎙️ 麥克風收音中！請大聲念出英文句子，${stopHint}。`, true);
         }
@@ -437,7 +508,6 @@
         const finalTranscript = getFullLiveTranscript();
         const altCandidates = recordedAltTranscripts.slice();
         const hadError = speechHasError;
-        if (isIOSDevice()) iosHasCompletedOnce = true;
 
         // 明確解除舊實例事件綁定，避免 iOS WebKit 殘留回呼干擾下一次收音
         try {
@@ -478,18 +548,209 @@
     }
   }
 
+  // ================= iOS MediaRecorder + Gemini 雲端辨識 =================
+  async function startCloudRecorder(ctx) {
+    const micBtn = document.getElementById("mic-btn");
+    const mySession = ++recordingSessionId;
+    isPreparingStart = true;
+    if (window.PronunciationCoach) window.PronunciationCoach.stopMicTest();
+    cancelTTS();
+
+    if (micBtn) {
+      micBtn.disabled = true;
+      micBtn.textContent = "⏳ 正在啟動麥克風...";
+    }
+    if (window.PronunciationCoach) window.PronunciationCoach.clearCard("speak-compare-box");
+    ctx.showFeedback("speak-feedback", "⏳ 正在開啟麥克風...", true);
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      if (mySession !== recordingSessionId) {
+        try { stream.getTracks().forEach(t => t.stop()); } catch (e) {}
+        return;
+      }
+
+      const preferredMime = pickBestRecorderMimeType();
+      const recorder = preferredMime
+        ? new MediaRecorder(stream, { mimeType: preferredMime })
+        : new MediaRecorder(stream);
+
+      activeMediaStream = stream;
+      activeMediaRecorder = recorder;
+      activeMediaChunks = [];
+      activeMediaMimeType = (recorder.mimeType || preferredMime || "audio/mp4").split(";")[0].trim();
+
+      isPreparingStart = false;
+      isRecording = true;
+      isStopping = false;
+      recordingStartedAt = Date.now();
+      gotAudioStart = true;
+      gotSoundStart = true;
+      speechHasError = false;
+
+      recorder.ondataavailable = (ev) => {
+        if (mySession !== recordingSessionId) return;
+        if (ev && ev.data && ev.data.size > 0) {
+          activeMediaChunks.push(ev.data);
+        }
+      };
+
+      recorder.onerror = () => {
+        if (mySession !== recordingSessionId) return;
+        clearSpeechTimers();
+        stopActiveMediaTracks();
+        activeMediaRecorder = null;
+        activeMediaChunks = [];
+        isRecording = false;
+        isStopping = false;
+        speakAttempts++;
+        ctx.showFeedback("speak-feedback", `❌ 錄音裝置發生錯誤（第 ${speakAttempts} 次嘗試），請再試一次！`, false);
+        revealAssistIfNeeded();
+        resetMicButton("🎤 再念一次", true);
+      };
+
+      recorder.onstop = async () => {
+        clearSpeechTimers();
+        stopActiveMediaTracks();
+        const chunks = activeMediaChunks.slice();
+        const mimeType = activeMediaMimeType || "audio/mp4";
+        activeMediaRecorder = null;
+        activeMediaChunks = [];
+        lastRecordingDurationMs = recordingStartedAt ? (Date.now() - recordingStartedAt) : 0;
+        recordingStartedAt = 0;
+
+        if (mySession !== recordingSessionId) return;
+
+        if (!chunks.length) {
+          isRecording = false;
+          isStopping = false;
+          gotSoundStart = false;
+          evaluateTranscript("", ctx, []);
+          return;
+        }
+
+        if (micBtn) {
+          micBtn.classList.remove("recording");
+          micBtn.disabled = true;
+          micBtn.textContent = "⏳ AI 正在辨識發音...";
+        }
+        ctx.showFeedback("speak-feedback", "⏳ 正在辨識你的英文發音，請稍候 1～2 秒...", true);
+
+        try {
+          const blob = new Blob(chunks, { type: mimeType });
+          const base64 = await blobToBase64(blob);
+          if (mySession !== recordingSessionId) return;
+
+          const apiUrl = getGasApiUrl();
+          const resp = await fetch(apiUrl, {
+            method: "POST",
+            headers: { "Content-Type": "text/plain;charset=utf-8" },
+            body: JSON.stringify({
+              action: "transcribe_audio",
+              mimeType: mimeType,
+              audioBase64: base64
+            })
+          });
+          const data = await resp.json();
+          if (mySession !== recordingSessionId) return;
+
+          isRecording = false;
+          isStopping = false;
+
+          if (!data || !data.ok) {
+            speakAttempts++;
+            const errMsg = (data && data.error) ? data.error : "雲端語音辨識失敗";
+            ctx.showFeedback("speak-feedback", `❌ ${errMsg}`, false);
+            revealAssistIfNeeded();
+            resetMicButton("🎤 再念一次", true);
+            return;
+          }
+
+          const transcript = String(data.transcript || "").trim();
+          if (!transcript) gotSoundStart = false;
+          evaluateTranscript(transcript, ctx, []);
+        } catch (err) {
+          if (mySession !== recordingSessionId) return;
+          isRecording = false;
+          isStopping = false;
+          speakAttempts++;
+          ctx.showFeedback(
+            "speak-feedback",
+            `❌ 雲端語音辨識連線失敗（${err && err.message ? err.message : err}），請確認網路後再試一次！`,
+            false
+          );
+          revealAssistIfNeeded();
+          resetMicButton("🎤 再念一次", true);
+        }
+      };
+
+      recorder.start(250);
+
+      if (micBtn) {
+        micBtn.classList.add("recording");
+        micBtn.disabled = false;
+        micBtn.textContent = "⏹️ 收音中...（念完再按一次結束）";
+      }
+      ctx.showFeedback("speak-feedback", "🎙️ 麥克風收音中！請大聲念出英文句子，念完再按一次紅色按鈕結束。", true);
+
+      // 安全上限：最長錄音 15 秒自動停止
+      mediaMaxTimer = setTimeout(() => {
+        mediaMaxTimer = null;
+        if (mySession === recordingSessionId && isRecording && !isStopping && activeMediaRecorder) {
+          stopCloudRecorder();
+        }
+      }, 15000);
+    } catch (err) {
+      if (mySession !== recordingSessionId) return;
+      clearSpeechTimers();
+      stopActiveMediaTracks();
+      activeMediaRecorder = null;
+      activeMediaChunks = [];
+      isPreparingStart = false;
+      isRecording = false;
+      isStopping = false;
+      speakAttempts++;
+      ctx.showFeedback(
+        "speak-feedback",
+        `❌ 無法開啟麥克風（${err && err.message ? err.message : err}），請允許麥克風權限後再試一次！`,
+        false
+      );
+      const assistBtn = document.getElementById("btn-speak-assist");
+      if (assistBtn) assistBtn.classList.remove("hidden");
+      resetMicButton("🎤 再念一次", true);
+    }
+  }
+
+  function stopCloudRecorder() {
+    if (!activeMediaRecorder || isStopping) return;
+    isStopping = true;
+    const micBtn = document.getElementById("mic-btn");
+    if (micBtn) {
+      micBtn.disabled = true;
+      micBtn.textContent = "⏳ 正在處理錄音...";
+    }
+    try {
+      if (activeMediaRecorder.state !== "inactive") {
+        activeMediaRecorder.stop();
+      }
+    } catch (e) {
+      cancelRecognition();
+    }
+  }
+
   function toggleRecognition(ctx) {
     try {
       const micBtn = document.getElementById("mic-btn");
       if (isCoolingDown || isStopping || isPreparingStart) return;
 
-      // iPhone Safari 同一頁面第二次收音容易被系統靜音，按下同顆按鈕時無縫重置回第一次乾淨狀態
-      if (!isRecording && needsIosFreshReset() && ctx && typeof ctx.onIosResetMic === "function") {
-        if (micBtn) {
-          micBtn.disabled = true;
-          micBtn.textContent = "⏳ 正在重置麥克風...";
+      // iPhone / iPad：使用 MediaRecorder 錄音 + Gemini 雲端語音轉文字（徹底避開 Safari 第二次靜音 Bug）
+      if (shouldUseCloudMediaRecorder()) {
+        if (isRecording) {
+          if ((Date.now() - recordingStartedAt) < 550) return;
+          stopCloudRecorder();
+        } else {
+          startCloudRecorder(ctx);
         }
-        ctx.onIosResetMic();
         return;
       }
 
@@ -603,7 +864,6 @@
     speakText: speakText,
     initIosAudioTip: initIosAudioTip,
     isIOSDevice: isIOSDevice,
-    needsIosFreshReset: needsIosFreshReset,
     isRecording: function () { return isRecording || isPreparingStart; },
     resetStageAttempts: resetStageAttempts,
     getStageAttempts: getStageAttempts,

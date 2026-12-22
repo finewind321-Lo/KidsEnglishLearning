@@ -16,7 +16,6 @@
   const CATEGORIES = COURSE.categories || ["全部"];
   const TOTAL_DAYS = Object.keys(DAY_MODULES).length;
   const ALL_WORDS = Object.values(DAY_MODULES).flatMap(m => m.words);
-  const SS_IOS_RESUME_KEY = "kids_eng_ios_mic_resume_v1";
 
   let selectedDay = 1;
   let activeStudentKey = "";
@@ -77,45 +76,6 @@
       if (DAY_MODULES[d]) total += DAY_MODULES[d].words.length;
     }
     return total;
-  }
-
-  function saveAndReloadForIosMic(reason, overrides) {
-    try {
-      const prevCount = Number(sessionStorage.getItem("kids_eng_ios_reload_count_v1") || "0") || 0;
-      sessionStorage.setItem("kids_eng_ios_reload_count_v1", String(prevCount + 1));
-      const payload = {
-        pageId: COURSE.pageId,
-        selectedDay: selectedDay,
-        scopeMode: scopeMode,
-        fourIndex: (overrides && typeof overrides.fourIndex === "number") ? overrides.fourIndex : fourIndex,
-        fourStage: (overrides && typeof overrides.fourStage === "number") ? overrides.fourStage : fourStage,
-        showFourZh: showFourZh,
-        speakAttempts: (overrides && typeof overrides.speakAttempts === "number")
-          ? overrides.speakAttempts
-          : (window.SpeechEngine && window.SpeechEngine.getStageAttempts ? window.SpeechEngine.getStageAttempts() : 0),
-        speechScores: (window.LearningTracker && window.LearningTracker.getSpeechScores)
-          ? window.LearningTracker.getSpeechScores()
-          : [],
-        reason: reason || "retry",
-        ts: Date.now()
-      };
-      sessionStorage.setItem(SS_IOS_RESUME_KEY, JSON.stringify(payload));
-    } catch (e) {}
-    window.location.reload();
-  }
-
-  function consumeIosMicResume() {
-    try {
-      const raw = sessionStorage.getItem(SS_IOS_RESUME_KEY);
-      if (!raw) return null;
-      sessionStorage.removeItem(SS_IOS_RESUME_KEY);
-      const parsed = JSON.parse(raw);
-      if (!parsed || parsed.pageId !== COURSE.pageId) return null;
-      if (Date.now() - (parsed.ts || 0) > 60000) return null;
-      return parsed;
-    } catch (e) {
-      return null;
-    }
   }
 
   function showFeedback(id, msg, isOk) {
@@ -514,10 +474,6 @@
     if (window.SpeechEngine) window.SpeechEngine.cancelRecognition();
 
     const pool = getActiveStorySentences();
-    if (fourStage === 0 && window.SpeechEngine && window.SpeechEngine.needsIosFreshReset && window.SpeechEngine.needsIosFreshReset()) {
-      saveAndReloadForIosMic("next_sentence", { fourIndex: fourIndex, fourStage: 1, speakAttempts: 0 });
-      return;
-    }
     if (fourStage < 3) {
       fourStage++;
       renderFourState();
@@ -549,7 +505,6 @@
         return item ? item.en : "";
       },
       onNextStage: nextStage,
-      onIosResetMic: () => saveAndReloadForIosMic("retry", { fourStage: 1 }),
       showFeedback: showFeedback
     });
   }
@@ -697,30 +652,6 @@
     const studentKey = (student ? student.name : "__guest__") + (isAdmin ? ":admin" : ":user");
     if (activeStudentKey !== studentKey) {
       activeStudentKey = studentKey;
-      const resume = consumeIosMicResume();
-      if (resume) {
-        selectedDay = Math.min(maxDay, Math.max(1, Number(resume.selectedDay) || maxDay));
-        scopeMode = resume.scopeMode === "only" ? "only" : "cumulative";
-        fourIndex = Math.max(0, Number(resume.fourIndex) || 0);
-        fourStage = Math.max(0, Math.min(3, Number(resume.fourStage) || 0));
-        showFourZh = Boolean(resume.showFourZh);
-        storyUnlocked = false;
-        if (window.LearningTracker && window.LearningTracker.setSpeechScores) {
-          window.LearningTracker.setSpeechScores(resume.speechScores || []);
-        }
-        renderDayControls();
-        renderStoryTab();
-        renderVocab();
-        if (fourStage === 1) {
-          if (window.SpeechEngine && window.SpeechEngine.setStageAttempts) {
-            window.SpeechEngine.setStageAttempts(resume.speakAttempts || 0);
-          }
-          if (resume.reason === "retry") {
-            showFeedback("speak-feedback", "✅ 麥克風已重置回第一次狀態，請點上方「🎤 開始收音」念英文！", true);
-          }
-        }
-        return;
-      }
       selectedDay = isAdmin ? TOTAL_DAYS : maxDay;
       onPoolChanged();
       return;

@@ -12,6 +12,7 @@
 
 const TIMEZONE = "Asia/Taipei";
 const PROP_SHEET_ID = "LEARNING_SPREADSHEET_ID";
+const PROP_GEMINI_API_KEY = "GEMINI_API_KEY";
 const ADMIN_PIN = "10010227";
 
 const UNIT_CATALOG = [
@@ -68,12 +69,23 @@ function doGet(e) {
  * POST API：處理建立帳號、登入驗證、管理員清除資料、以及過關／測驗紀錄上傳
  */
 function doPost(e) {
+  const raw = (e && e.postData && e.postData.contents) ? e.postData.contents : "{}";
+  let payload = {};
+  try {
+    payload = JSON.parse(raw);
+  } catch (parseErr) {
+    return jsonResponse({ ok: false, error: "無效的 JSON 請求格式" });
+  }
+  const action = String(payload.action || payload.eventType || "practice").trim();
+
+  // ---------------- 0. Gemini 雲端語音轉文字（不需鎖定試算表） ----------------
+  if (action === "transcribe_audio") {
+    return handleTranscribeAudio(payload);
+  }
+
   const lock = LockService.getScriptLock();
   try {
     lock.waitLock(10000);
-    const raw = (e && e.postData && e.postData.contents) ? e.postData.contents : "{}";
-    const payload = JSON.parse(raw);
-    const action = String(payload.action || payload.eventType || "practice").trim();
 
     const ss = getOrCreateSpreadsheet();
     const settingSheet = ss.getSheetByName("學生設定");
@@ -591,6 +603,117 @@ function addDaysYMD(startYmd, addDays) {
   const mm = ("0" + (targetUtc.getUTCMonth() + 1)).slice(-2);
   const dd = ("0" + targetUtc.getUTCDate()).slice(-2);
   return yyyy + "-" + mm + "-" + dd;
+}
+
+function handleTranscribeAudio(payload) {
+  try {
+    const apiKey = String(PropertiesService.getScriptProperties().getProperty(PROP_GEMINI_API_KEY) || "").trim();
+    if (!apiKey) {
+      return jsonResponse({
+        ok: false,
+        error: "尚未在 Google Apps Script「指令碼屬性」設定 GEMINI_API_KEY。"
+      });
+    }
+
+    const audioBase64 = String(payload.audioBase64 || "").trim();
+    if (!audioBase64) {
+      return jsonResponse({ ok: false, error: "未收到錄音資料（audioBase64 為空）。" });
+    }
+    if (audioBase64.length > 5 * 1024 * 1024) {
+      return jsonResponse({ ok: false, error: "錄音檔過大，請縮短錄音時間（15 秒內）後再試。" });
+    }
+
+    const rawMime = String(payload.mimeType || "audio/mp4").trim();
+    const cleanMime = rawMime.split(";")[0].trim() || "audio/mp4";
+
+    const promptText =
+      "You are an English speech-to-text transcriber for an elementary school student practicing English pronunciation. " +
+      "Transcribe ONLY the exact English words actually spoken in this audio. " +
+      "Do NOT translate, do NOT explain, do NOT add quotes or extra commentary, and do NOT guess or hallucinate words that were not spoken. " +
+      "If the audio is silent or has no recognizable English speech, reply with an empty string.";
+
+    const requestBody = {
+      contents: [
+        {
+          parts: [
+            { text: promptText },
+            {
+              inlineData: {
+                mimeType: cleanMime,
+                data: audioBase64
+              }
+            }
+          ]
+        }
+      ],
+      generationConfig: {
+        temperature: 0,
+        maxOutputTokens: 120
+      }
+    };
+
+    const models = ["gemini-2.5-flash", "gemini-2.0-flash"];
+    let lastError = "";
+
+    for (let i = 0; i < models.length; i++) {
+      const model = models[i];
+      const endpoint =
+        "https://generativelanguage.googleapis.com/v1beta/models/" +
+        model +
+        ":generateContent?key=" +
+        encodeURIComponent(apiKey);
+
+      const resp = UrlFetchApp.fetch(endpoint, {
+        method: "post",
+        contentType: "application/json",
+        payload: JSON.stringify(requestBody),
+        muteHttpExceptions: true
+      });
+
+      const code = resp.getResponseCode();
+      const text = resp.getContentText();
+      let data = null;
+      try { data = JSON.parse(text); } catch (e) {}
+
+      if (code >= 200 && code < 300 && data) {
+        const parts =
+          data.candidates &&
+          data.candidates[0] &&
+          data.candidates[0].content &&
+          data.candidates[0].content.parts
+            ? data.candidates[0].content.parts
+            : [];
+        const transcript = parts
+          .map(function (p) { return p && p.text ? String(p.text) : ""; })
+          .join(" ")
+          .replace(/^["'「『\s]+|["'」』\s]+$/g, "")
+          .replace(/\s+/g, " ")
+          .trim();
+
+        return jsonResponse({
+          ok: true,
+          transcript: transcript,
+          model: model
+        });
+      }
+
+      const apiErrMsg =
+        data && data.error && data.error.message
+          ? data.error.message
+          : ("HTTP " + code);
+      lastError = model + ": " + apiErrMsg;
+
+      // 400/401/403 為金鑰或請求問題，直接回傳不重複嘗試
+      if (code === 400 || code === 401 || code === 403) break;
+    }
+
+    return jsonResponse({ ok: false, error: "Gemini 語音辨識失敗（" + lastError + "）" });
+  } catch (err) {
+    return jsonResponse({
+      ok: false,
+      error: "雲端語音辨識發生例外：" + String(err && err.message ? err.message : err)
+    });
+  }
 }
 
 function jsonResponse(obj) {
