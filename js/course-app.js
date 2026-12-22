@@ -79,6 +79,16 @@
     return total;
   }
 
+  function cleanMicQueryParam() {
+    try {
+      const url = new URL(window.location.href);
+      if (url.searchParams.has("_mic")) {
+        url.searchParams.delete("_mic");
+        window.history.replaceState(null, "", url.pathname + url.search + url.hash);
+      }
+    } catch (e) {}
+  }
+
   function saveAndReloadForIosMic(reason, overrides) {
     try {
       const payload = {
@@ -98,6 +108,12 @@
         ts: Date.now()
       };
       sessionStorage.setItem(SS_IOS_RESUME_KEY, JSON.stringify(payload));
+    } catch (e) {}
+    try {
+      const url = new URL(window.location.href);
+      url.searchParams.set("_mic", String(Date.now()));
+      window.location.replace(url.toString());
+      return;
     } catch (e) {}
     window.location.reload();
   }
@@ -773,6 +789,7 @@
     if (writeInput) writeInput.addEventListener("input", updateBlankPreview);
   });
 
+  cleanMicQueryParam();
   if (window.SpeechEngine) window.SpeechEngine.initIosAudioTip();
   if (window.LearningTracker) {
     window.LearningTracker.init({
