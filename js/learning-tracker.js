@@ -722,6 +722,10 @@
   }
 
   function resetSpeechScores() { speechScores = []; }
+  function getSpeechScores() { return speechScores.slice(); }
+  function setSpeechScores(arr) {
+    speechScores = Array.isArray(arr) ? arr.map(Number).filter(n => !isNaN(n)) : [];
+  }
 
   function getAverageSpeechScore() {
     if (!speechScores.length) return "";
@@ -812,6 +816,13 @@
       onStateUpdateCb = (opts && opts.onStateUpdate) ? opts.onStateUpdate : null;
       isAdminMode = loadAdminSession();
       injectUIContainers();
+      const cached = loadStudentsCache();
+      const localToday = new Date().toLocaleDateString("sv-SE");
+      if (cached && cached.serverDate === localToday && Array.isArray(cached.students)) {
+        studentsList = cached.students;
+        const rememberedName = getRememberedUser();
+        currentStudent = rememberedName ? (studentsList.find(s => s.name === rememberedName) || null) : null;
+      }
       renderTopBarAndGuard();
       refreshStatus(false);
     },
@@ -841,6 +852,8 @@
     showLockedNotice: showLockedNotice,
     recordSpeechScore: recordSpeechScore,
     resetSpeechScores: resetSpeechScores,
+    getSpeechScores: getSpeechScores,
+    setSpeechScores: setSpeechScores,
     reportUnitComplete: reportUnitComplete,
     reportQuizProgress: reportQuizProgress,
     openAuthModal: openAuthModal,

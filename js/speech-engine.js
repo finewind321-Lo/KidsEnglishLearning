@@ -13,6 +13,7 @@
   let isStopping = false;
   let isCoolingDown = false;
   let isPreparingStart = false;
+  let iosHasCompletedOnce = false;
   let recordingStartedAt = 0;
   let recordedFinalTranscript = "";
   let recordedInterimTranscript = "";
@@ -101,8 +102,6 @@
     if (isIOSDevice()) {
       const tip = document.getElementById("ios-audio-tip");
       if (tip) tip.classList.remove("hidden");
-      const dictWrap = document.getElementById("ios-dictation-wrap");
-      if (dictWrap) dictWrap.classList.remove("hidden");
     }
   }
 
@@ -120,7 +119,7 @@
     if (withCooldown) {
       const cooldownMs = typeof customCooldownMs === "number"
         ? customCooldownMs
-        : (isIOSDevice() ? 1200 : 450);
+        : (isIOSDevice() ? 600 : 450);
       isCoolingDown = true;
       micBtn.disabled = true;
       micBtn.textContent = "⏳ 麥克風準備中...";
@@ -186,6 +185,19 @@
     speakAttempts = 0;
   }
 
+  function getStageAttempts() {
+    return speakAttempts;
+  }
+
+  function setStageAttempts(count) {
+    speakAttempts = Math.max(0, Number(count) || 0);
+    revealAssistIfNeeded();
+  }
+
+  function needsIosFreshReset() {
+    return isIOSDevice() && iosHasCompletedOnce;
+  }
+
   function getFullLiveTranscript() {
     return [recordedFinalTranscript, recordedInterimTranscript]
       .map(s => (s || "").trim())
@@ -222,21 +234,13 @@
       if (!gotAudioStart) {
         diagMsg = `❌ 瀏覽器未能啟動麥克風串流（第 ${speakAttempts} 次）。請稍候一秒再按「🎤 再念一次」，或檢查網址列左側權限。`;
       } else if (!gotSoundStart) {
-        if (isIOSDevice()) {
-          diagMsg = `❌ iPhone Safari 第二次收音容易被系統靜音（第 ${speakAttempts} 次）。請改用下方「⌨️ iPhone 鍵盤 🎙️ 聽寫」輸入框念英文，100% 收得到音！`;
-          const dictWrap = document.getElementById("ios-dictation-wrap");
-          const dictBox = document.getElementById("ios-dictation-box");
-          if (dictWrap) dictWrap.classList.remove("hidden");
-          if (dictBox) dictBox.classList.remove("hidden");
-        } else {
-          diagMsg = `❌ 麥克風已開啟，但未收到音量（第 ${speakAttempts} 次）！請靠近麥克風大聲念，或點上方「🎚️ 測試麥克風音量」確認。`;
-        }
+        diagMsg = `❌ 麥克風已開啟，但未收到音量（第 ${speakAttempts} 次）！請靠近麥克風大聲念，或點上方「🎚️ 測試麥克風音量」確認。`;
       } else {
         diagMsg = `❌ 有偵測到聲音，但瀏覽器未轉出英文字（第 ${speakAttempts} 次）。請確認使用 Google Chrome 或 Safari，念完停半秒再按結束！`;
       }
       ctx.showFeedback("speak-feedback", diagMsg, false);
       revealAssistIfNeeded();
-      resetMicButton("🎤 再念一次", true);
+      resetMicButton(needsIosFreshReset() ? "🎤 重置麥克風再念一次" : "🎤 再念一次", true);
       return;
     }
 
@@ -261,7 +265,7 @@
           `✅ 發音達標！聽到：「${bestTranscript}」（準確度 ${evalRes.pct}%，門檻 ${evalRes.thresholdPct}%）`,
           true
         );
-        resetMicButton("🎤 想挑戰更高分可再念一次", true);
+        resetMicButton(needsIosFreshReset() ? "🎤 重置麥克風再挑戰" : "🎤 想挑戰更高分可再念一次", true);
       } else {
         speakAttempts++;
         ctx.showFeedback(
@@ -270,7 +274,7 @@
           false
         );
         revealAssistIfNeeded();
-        resetMicButton("🎤 再念一次", true);
+        resetMicButton(needsIosFreshReset() ? "🎤 重置麥克風再念一次" : "🎤 再念一次", true);
       }
 
       window.PronunciationCoach.renderCard("speak-compare-box", evalRes, {
@@ -331,6 +335,7 @@
       recognition.onaudiostart = () => {
         if (activeRecognition !== recognition) return;
         gotAudioStart = true;
+        if (isIOSDevice()) iosHasCompletedOnce = true;
         if (!getFullLiveTranscript()) {
           ctx.showFeedback("speak-feedback", `🎙️ 麥克風收音中！請大聲念出英文句子，${stopHint}。`, true);
         }
@@ -422,6 +427,7 @@
         const finalTranscript = getFullLiveTranscript();
         const altCandidates = recordedAltTranscripts.slice();
         const hadError = speechHasError;
+        if (isIOSDevice()) iosHasCompletedOnce = true;
 
         // 明確解除舊實例事件綁定，避免 iOS WebKit 殘留回呼干擾下一次收音
         try {
@@ -465,6 +471,16 @@
     try {
       const micBtn = document.getElementById("mic-btn");
       if (isCoolingDown || isStopping || isPreparingStart) return;
+
+      // iPhone Safari 同一頁面第二次收音容易被系統靜音，按下同顆按鈕時無縫重置回第一次乾淨狀態
+      if (!isRecording && needsIosFreshReset() && ctx && typeof ctx.onIosResetMic === "function") {
+        if (micBtn) {
+          micBtn.disabled = true;
+          micBtn.textContent = "⏳ 正在重置麥克風...";
+        }
+        ctx.onIosResetMic();
+        return;
+      }
 
       if (isRecording) {
         // 避免剛按下開始時誤連點兩下，在麥克風尚未啟動前就立刻中斷
@@ -570,28 +586,18 @@
     }
   }
 
-  function submitDictationTranscript(text, ctx) {
-    const cleaned = String(text || "").trim();
-    if (!cleaned) {
-      ctx.showFeedback("speak-feedback", "⚠️ 請先點輸入框，再按 iPhone 鍵盤右下角 🎙️ 念出英文句子喔！", false);
-      return;
-    }
-    if (isRecording || isPreparingStart) cancelRecognition();
-    gotAudioStart = true;
-    gotSoundStart = true;
-    evaluateTranscript(cleaned, ctx, []);
-  }
-
   window.addEventListener("pagehide", cancelRecognition);
 
   window.SpeechEngine = {
     speakText: speakText,
     initIosAudioTip: initIosAudioTip,
     isIOSDevice: isIOSDevice,
+    needsIosFreshReset: needsIosFreshReset,
     isRecording: function () { return isRecording || isPreparingStart; },
     resetStageAttempts: resetStageAttempts,
+    getStageAttempts: getStageAttempts,
+    setStageAttempts: setStageAttempts,
     cancelRecognition: cancelRecognition,
-    toggleRecognition: toggleRecognition,
-    submitDictationTranscript: submitDictationTranscript
+    toggleRecognition: toggleRecognition
   };
 })();

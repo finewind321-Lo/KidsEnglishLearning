@@ -16,6 +16,7 @@
   const CATEGORIES = COURSE.categories || ["全部"];
   const TOTAL_DAYS = Object.keys(DAY_MODULES).length;
   const ALL_WORDS = Object.values(DAY_MODULES).flatMap(m => m.words);
+  const SS_IOS_RESUME_KEY = "kids_eng_ios_mic_resume_v1";
 
   let selectedDay = 1;
   let activeStudentKey = "";
@@ -76,6 +77,43 @@
       if (DAY_MODULES[d]) total += DAY_MODULES[d].words.length;
     }
     return total;
+  }
+
+  function saveAndReloadForIosMic(reason, overrides) {
+    try {
+      const payload = {
+        pageId: COURSE.pageId,
+        selectedDay: selectedDay,
+        scopeMode: scopeMode,
+        fourIndex: (overrides && typeof overrides.fourIndex === "number") ? overrides.fourIndex : fourIndex,
+        fourStage: (overrides && typeof overrides.fourStage === "number") ? overrides.fourStage : fourStage,
+        showFourZh: showFourZh,
+        speakAttempts: (overrides && typeof overrides.speakAttempts === "number")
+          ? overrides.speakAttempts
+          : (window.SpeechEngine && window.SpeechEngine.getStageAttempts ? window.SpeechEngine.getStageAttempts() : 0),
+        speechScores: (window.LearningTracker && window.LearningTracker.getSpeechScores)
+          ? window.LearningTracker.getSpeechScores()
+          : [],
+        reason: reason || "retry",
+        ts: Date.now()
+      };
+      sessionStorage.setItem(SS_IOS_RESUME_KEY, JSON.stringify(payload));
+    } catch (e) {}
+    window.location.reload();
+  }
+
+  function consumeIosMicResume() {
+    try {
+      const raw = sessionStorage.getItem(SS_IOS_RESUME_KEY);
+      if (!raw) return null;
+      sessionStorage.removeItem(SS_IOS_RESUME_KEY);
+      const parsed = JSON.parse(raw);
+      if (!parsed || parsed.pageId !== COURSE.pageId) return null;
+      if (Date.now() - (parsed.ts || 0) > 60000) return null;
+      return parsed;
+    } catch (e) {
+      return null;
+    }
   }
 
   function showFeedback(id, msg, isOk) {
@@ -444,8 +482,6 @@
       if (window.SpeechEngine) window.SpeechEngine.resetStageAttempts();
       document.getElementById("speak-target").textContent = item.en;
       document.getElementById("btn-speak-assist").classList.add("hidden");
-      const dictInput = document.getElementById("ios-dictation-input");
-      if (dictInput) dictInput.value = "";
       hideFeedback("speak-feedback");
       if (window.PronunciationCoach) window.PronunciationCoach.clearCard("speak-compare-box");
     } else if (fourStage === 2) {
@@ -476,6 +512,10 @@
     if (window.SpeechEngine) window.SpeechEngine.cancelRecognition();
 
     const pool = getActiveStorySentences();
+    if (fourStage === 0 && window.SpeechEngine && window.SpeechEngine.needsIosFreshReset && window.SpeechEngine.needsIosFreshReset()) {
+      saveAndReloadForIosMic("next_sentence", { fourIndex: fourIndex, fourStage: 1, speakAttempts: 0 });
+      return;
+    }
     if (fourStage < 3) {
       fourStage++;
       renderFourState();
@@ -507,6 +547,7 @@
         return item ? item.en : "";
       },
       onNextStage: nextStage,
+      onIosResetMic: () => saveAndReloadForIosMic("retry", { fourStage: 1 }),
       showFeedback: showFeedback
     });
   }
@@ -514,31 +555,6 @@
   function toggleMicTestSafe() {
     if (window.SpeechEngine && window.SpeechEngine.isRecording()) return;
     if (window.PronunciationCoach) window.PronunciationCoach.toggleMicTest();
-  }
-
-  function toggleIosDictation() {
-    const box = document.getElementById("ios-dictation-box");
-    if (!box) return;
-    const willShow = box.classList.contains("hidden");
-    box.classList.toggle("hidden", !willShow);
-    if (willShow) {
-      const input = document.getElementById("ios-dictation-input");
-      if (input) input.focus();
-    }
-  }
-
-  function submitIosDictation() {
-    if (!window.SpeechEngine) return;
-    const input = document.getElementById("ios-dictation-input");
-    const text = input ? input.value.trim() : "";
-    window.SpeechEngine.submitDictationTranscript(text, {
-      getTargetSentence: () => {
-        const item = getCurrentFourItem();
-        return item ? item.en : "";
-      },
-      onNextStage: nextStage,
-      showFeedback: showFeedback
-    });
   }
 
   // --- 第 3 關：句子重組 ---
@@ -679,6 +695,30 @@
     const studentKey = (student ? student.name : "__guest__") + (isAdmin ? ":admin" : ":user");
     if (activeStudentKey !== studentKey) {
       activeStudentKey = studentKey;
+      const resume = consumeIosMicResume();
+      if (resume) {
+        selectedDay = Math.min(maxDay, Math.max(1, Number(resume.selectedDay) || maxDay));
+        scopeMode = resume.scopeMode === "only" ? "only" : "cumulative";
+        fourIndex = Math.max(0, Number(resume.fourIndex) || 0);
+        fourStage = Math.max(0, Math.min(3, Number(resume.fourStage) || 0));
+        showFourZh = Boolean(resume.showFourZh);
+        storyUnlocked = false;
+        if (window.LearningTracker && window.LearningTracker.setSpeechScores) {
+          window.LearningTracker.setSpeechScores(resume.speechScores || []);
+        }
+        renderDayControls();
+        renderStoryTab();
+        renderVocab();
+        if (fourStage === 1) {
+          if (window.SpeechEngine && window.SpeechEngine.setStageAttempts) {
+            window.SpeechEngine.setStageAttempts(resume.speakAttempts || 0);
+          }
+          if (resume.reason === "retry") {
+            showFeedback("speak-feedback", "✅ 麥克風已重置回第一次狀態，請點上方「🎤 開始收音」念英文！", true);
+          }
+        }
+        return;
+      }
       selectedDay = isAdmin ? TOTAL_DAYS : maxDay;
       onPoolChanged();
       return;
@@ -695,7 +735,7 @@
     }
 
     renderDayControls();
-    if (!(window.SpeechEngine && window.SpeechEngine.isRecording())) {
+    if (!(fourStage === 1 && !storyUnlocked) && !(window.SpeechEngine && window.SpeechEngine.isRecording())) {
       renderStoryTab();
     }
     renderVocab();
@@ -710,8 +750,6 @@
   window.toggleFourZh = toggleFourZh;
   window.toggleSpeechRecognition = toggleSpeechRecognition;
   window.toggleMicTestSafe = toggleMicTestSafe;
-  window.toggleIosDictation = toggleIosDictation;
-  window.submitIosDictation = submitIosDictation;
   window.checkReadingOrder = checkReadingOrder;
   window.resetWriteTiles = resetWriteTiles;
   window.checkWriting = checkWriting;
@@ -733,15 +771,6 @@
   document.addEventListener("DOMContentLoaded", () => {
     const writeInput = document.getElementById("write-input");
     if (writeInput) writeInput.addEventListener("input", updateBlankPreview);
-    const dictInput = document.getElementById("ios-dictation-input");
-    if (dictInput) {
-      dictInput.addEventListener("keydown", (e) => {
-        if (e.key === "Enter") {
-          e.preventDefault();
-          submitIosDictation();
-        }
-      });
-    }
   });
 
   if (window.SpeechEngine) window.SpeechEngine.initIosAudioTip();
