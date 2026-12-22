@@ -544,13 +544,20 @@
     });
   }
 
+  function resetReadingOrder() {
+    const item = getCurrentFourItem();
+    if (!item) return;
+    setupReadingStage(item.en);
+    hideFeedback("read-feedback");
+  }
+
   function checkReadingOrder() {
     const item = getCurrentFourItem();
     if (selectedWords.join(" ") === item.en) {
       showFeedback("read-feedback", "✅ 順序完全正確！解鎖第 4 關拼字...", true);
       setTimeout(nextStage, 1000);
     } else {
-      showFeedback("read-feedback", "❌ 順序還差一點點，點上方單字可以退回重排喔！", false);
+      showFeedback("read-feedback", "❌ 順序還差一點點，可點上方單字退回或按下方「↺ 一鍵清除排序重新排」喔！", false);
     }
   }
 
@@ -684,6 +691,7 @@
   window.toggleSpeechRecognition = toggleSpeechRecognition;
   window.toggleMicTestSafe = toggleMicTestSafe;
   window.checkReadingOrder = checkReadingOrder;
+  window.resetReadingOrder = resetReadingOrder;
   window.resetWriteTiles = resetWriteTiles;
   window.checkWriting = checkWriting;
   window.speakVisibleStory = speakVisibleStory;

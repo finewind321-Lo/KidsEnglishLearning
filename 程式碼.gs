@@ -42,6 +42,22 @@ function 初始化建立學習紀錄表() {
 }
 
 /**
+ * 【開啟 Gemini 語音辨識前請執行一次此函式】
+ * 直接呼叫 UrlFetchApp 強制觸發「連線至外部服務」授權，並驗證 GEMINI_API_KEY 是否有效。
+ */
+function 授權並測試Gemini語音() {
+  const apiKey = String(PropertiesService.getScriptProperties().getProperty(PROP_GEMINI_API_KEY) || "").trim();
+  if (!apiKey) {
+    Logger.log("❌ 尚未在「專案設定 → 指令碼屬性」新增 GEMINI_API_KEY！");
+    return;
+  }
+  const url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest?key=" + encodeURIComponent(apiKey);
+  const resp = UrlFetchApp.fetch(url, { muteHttpExceptions: true });
+  Logger.log("✅ UrlFetchApp 授權成功！HTTP 狀態碼：" + resp.getResponseCode());
+  Logger.log("回應摘要：" + resp.getContentText().slice(0, 200));
+}
+
+/**
  * GET API：供前端讀取所有學生名單與各自目前的解鎖單元狀態（不含密碼明文）
  */
 function doGet(e) {
@@ -652,7 +668,7 @@ function handleTranscribeAudio(payload) {
       }
     };
 
-    const models = ["gemini-2.5-flash", "gemini-2.0-flash"];
+    const models = ["gemini-flash-latest", "gemini-flash-lite-latest", "gemini-2.5-flash"];
     let lastError = "";
 
     for (let i = 0; i < models.length; i++) {
