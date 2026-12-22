@@ -444,6 +444,8 @@
       if (window.SpeechEngine) window.SpeechEngine.resetStageAttempts();
       document.getElementById("speak-target").textContent = item.en;
       document.getElementById("btn-speak-assist").classList.add("hidden");
+      const dictInput = document.getElementById("ios-dictation-input");
+      if (dictInput) dictInput.value = "";
       hideFeedback("speak-feedback");
       if (window.PronunciationCoach) window.PronunciationCoach.clearCard("speak-compare-box");
     } else if (fourStage === 2) {
@@ -512,6 +514,31 @@
   function toggleMicTestSafe() {
     if (window.SpeechEngine && window.SpeechEngine.isRecording()) return;
     if (window.PronunciationCoach) window.PronunciationCoach.toggleMicTest();
+  }
+
+  function toggleIosDictation() {
+    const box = document.getElementById("ios-dictation-box");
+    if (!box) return;
+    const willShow = box.classList.contains("hidden");
+    box.classList.toggle("hidden", !willShow);
+    if (willShow) {
+      const input = document.getElementById("ios-dictation-input");
+      if (input) input.focus();
+    }
+  }
+
+  function submitIosDictation() {
+    if (!window.SpeechEngine) return;
+    const input = document.getElementById("ios-dictation-input");
+    const text = input ? input.value.trim() : "";
+    window.SpeechEngine.submitDictationTranscript(text, {
+      getTargetSentence: () => {
+        const item = getCurrentFourItem();
+        return item ? item.en : "";
+      },
+      onNextStage: nextStage,
+      showFeedback: showFeedback
+    });
   }
 
   // --- 第 3 關：句子重組 ---
@@ -683,6 +710,8 @@
   window.toggleFourZh = toggleFourZh;
   window.toggleSpeechRecognition = toggleSpeechRecognition;
   window.toggleMicTestSafe = toggleMicTestSafe;
+  window.toggleIosDictation = toggleIosDictation;
+  window.submitIosDictation = submitIosDictation;
   window.checkReadingOrder = checkReadingOrder;
   window.resetWriteTiles = resetWriteTiles;
   window.checkWriting = checkWriting;
@@ -704,6 +733,15 @@
   document.addEventListener("DOMContentLoaded", () => {
     const writeInput = document.getElementById("write-input");
     if (writeInput) writeInput.addEventListener("input", updateBlankPreview);
+    const dictInput = document.getElementById("ios-dictation-input");
+    if (dictInput) {
+      dictInput.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          submitIosDictation();
+        }
+      });
+    }
   });
 
   if (window.SpeechEngine) window.SpeechEngine.initIosAudioTip();

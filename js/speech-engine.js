@@ -101,6 +101,8 @@
     if (isIOSDevice()) {
       const tip = document.getElementById("ios-audio-tip");
       if (tip) tip.classList.remove("hidden");
+      const dictWrap = document.getElementById("ios-dictation-wrap");
+      if (dictWrap) dictWrap.classList.remove("hidden");
     }
   }
 
@@ -220,7 +222,15 @@
       if (!gotAudioStart) {
         diagMsg = `❌ 瀏覽器未能啟動麥克風串流（第 ${speakAttempts} 次）。請稍候一秒再按「🎤 再念一次」，或檢查網址列左側權限。`;
       } else if (!gotSoundStart) {
-        diagMsg = `❌ 麥克風已開啟，但未收到音量（第 ${speakAttempts} 次）！請靠近麥克風大聲念，或點上方「🎚️ 測試麥克風音量」確認。`;
+        if (isIOSDevice()) {
+          diagMsg = `❌ iPhone Safari 第二次收音容易被系統靜音（第 ${speakAttempts} 次）。請改用下方「⌨️ iPhone 鍵盤 🎙️ 聽寫」輸入框念英文，100% 收得到音！`;
+          const dictWrap = document.getElementById("ios-dictation-wrap");
+          const dictBox = document.getElementById("ios-dictation-box");
+          if (dictWrap) dictWrap.classList.remove("hidden");
+          if (dictBox) dictBox.classList.remove("hidden");
+        } else {
+          diagMsg = `❌ 麥克風已開啟，但未收到音量（第 ${speakAttempts} 次）！請靠近麥克風大聲念，或點上方「🎚️ 測試麥克風音量」確認。`;
+        }
       } else {
         diagMsg = `❌ 有偵測到聲音，但瀏覽器未轉出英文字（第 ${speakAttempts} 次）。請確認使用 Google Chrome 或 Safari，念完停半秒再按結束！`;
       }
@@ -560,14 +570,28 @@
     }
   }
 
+  function submitDictationTranscript(text, ctx) {
+    const cleaned = String(text || "").trim();
+    if (!cleaned) {
+      ctx.showFeedback("speak-feedback", "⚠️ 請先點輸入框，再按 iPhone 鍵盤右下角 🎙️ 念出英文句子喔！", false);
+      return;
+    }
+    if (isRecording || isPreparingStart) cancelRecognition();
+    gotAudioStart = true;
+    gotSoundStart = true;
+    evaluateTranscript(cleaned, ctx, []);
+  }
+
   window.addEventListener("pagehide", cancelRecognition);
 
   window.SpeechEngine = {
     speakText: speakText,
     initIosAudioTip: initIosAudioTip,
+    isIOSDevice: isIOSDevice,
     isRecording: function () { return isRecording || isPreparingStart; },
     resetStageAttempts: resetStageAttempts,
     cancelRecognition: cancelRecognition,
-    toggleRecognition: toggleRecognition
+    toggleRecognition: toggleRecognition,
+    submitDictationTranscript: submitDictationTranscript
   };
 })();
