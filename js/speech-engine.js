@@ -15,6 +15,7 @@
   let isPreparingStart = false;
   let iosHasCompletedOnce = false;
   let recordingStartedAt = 0;
+  let lastRecordingDurationMs = 0;
   let recordedFinalTranscript = "";
   let recordedInterimTranscript = "";
   let recordedAltTranscripts = [];
@@ -213,6 +214,13 @@
     }
   }
 
+  function getDiagTag(errCode) {
+    let reloads = 0;
+    try { reloads = Number(sessionStorage.getItem("kids_eng_ios_reload_count_v1") || "0") || 0; } catch (e) {}
+    const elapsed = recordingStartedAt ? (Date.now() - recordingStartedAt) : lastRecordingDurationMs;
+    return `[diag a=${gotAudioStart ? 1 : 0} s=${gotSoundStart ? 1 : 0} e=${errCode || "none"} r=${reloads} t=${elapsed}ms]`;
+  }
+
   function evaluateTranscript(transcript, ctx, altTranscripts) {
     const targetEn = ctx.getTargetSentence();
     if (!targetEn) return;
@@ -231,12 +239,13 @@
       speakAttempts++;
       if (window.PronunciationCoach) window.PronunciationCoach.clearCard("speak-compare-box");
       let diagMsg = "";
+      const tag = getDiagTag("empty");
       if (!gotAudioStart) {
-        diagMsg = `❌ 瀏覽器未能啟動麥克風串流（第 ${speakAttempts} 次）。請稍候一秒再按「🎤 再念一次」，或檢查網址列左側權限。`;
+        diagMsg = `❌ 瀏覽器未能啟動麥克風串流（第 ${speakAttempts} 次）。請稍候一秒再按「🎤 再念一次」，或檢查網址列左側權限。${tag}`;
       } else if (!gotSoundStart) {
-        diagMsg = `❌ 麥克風已開啟，但未收到音量（第 ${speakAttempts} 次）！請靠近麥克風大聲念，或點上方「🎚️ 測試麥克風音量」確認。`;
+        diagMsg = `❌ 麥克風已開啟，但未收到音量（第 ${speakAttempts} 次）！請靠近麥克風大聲念，或點上方「🎚️ 測試麥克風音量」確認。${tag}`;
       } else {
-        diagMsg = `❌ 有偵測到聲音，但瀏覽器未轉出英文字（第 ${speakAttempts} 次）。請確認使用 Google Chrome 或 Safari，念完停半秒再按結束！`;
+        diagMsg = `❌ 有偵測到聲音，但瀏覽器未轉出英文字（第 ${speakAttempts} 次）。請確認使用 Google Chrome 或 Safari，念完停半秒再按結束！${tag}`;
       }
       ctx.showFeedback("speak-feedback", diagMsg, false);
       revealAssistIfNeeded();
@@ -398,24 +407,25 @@
         speechHasError = true;
         speakAttempts++;
 
+        const tag = getDiagTag(err);
         if (err === "not-allowed" || err === "service-not-allowed") {
-          ctx.showFeedback("speak-feedback", `❌ 麥克風權限被阻擋（${err}），請點網址列左側鎖頭允許麥克風權限，或點下方輔助按鈕過關。`, false);
+          ctx.showFeedback("speak-feedback", `❌ 麥克風權限被阻擋（${err}），請點網址列左側鎖頭允許麥克風權限，或點下方輔助按鈕過關。${tag}`, false);
           const assistBtn = document.getElementById("btn-speak-assist");
           if (assistBtn) assistBtn.classList.remove("hidden");
         } else if (err === "audio-capture") {
-          ctx.showFeedback("speak-feedback", "❌ 找不到可用麥克風（audio-capture），請檢查電腦／手機麥克風裝置設定。", false);
+          ctx.showFeedback("speak-feedback", `❌ 找不到可用麥克風（audio-capture），請檢查電腦／手機麥克風裝置設定。${tag}`, false);
           revealAssistIfNeeded();
         } else if (err === "network") {
-          ctx.showFeedback("speak-feedback", "❌ 瀏覽器語音辨識網路服務連線失敗（network），請確認使用 Google Chrome 或 Safari 且網路正常。", false);
+          ctx.showFeedback("speak-feedback", `❌ 瀏覽器語音辨識網路服務連線失敗（network），請確認使用 Google Chrome 或 Safari 且網路正常。${tag}`, false);
           revealAssistIfNeeded();
         } else if (err === "no-speech") {
-          ctx.showFeedback("speak-feedback", `❌ 沒有偵測到語音（第 ${speakAttempts} 次嘗試），請按「再念一次」後直接開口大聲念出句子！`, false);
+          ctx.showFeedback("speak-feedback", `❌ 沒有偵測到語音（第 ${speakAttempts} 次嘗試），請按「再念一次」後直接開口大聲念出句子！${tag}`, false);
           revealAssistIfNeeded();
         } else if (err === "aborted") {
-          ctx.showFeedback("speak-feedback", `❌ 麥克風剛被系統重置（aborted，第 ${speakAttempts} 次嘗試），請稍候 1 秒再按「再念一次」！`, false);
+          ctx.showFeedback("speak-feedback", `❌ 麥克風剛被系統重置（aborted，第 ${speakAttempts} 次嘗試），請稍候 1 秒再按「再念一次」！${tag}`, false);
           revealAssistIfNeeded();
         } else {
-          ctx.showFeedback("speak-feedback", `❌ 收音發生錯誤（${err}，第 ${speakAttempts} 次嘗試），請再試一次！`, false);
+          ctx.showFeedback("speak-feedback", `❌ 收音發生錯誤（${err}，第 ${speakAttempts} 次嘗試），請再試一次！${tag}`, false);
           revealAssistIfNeeded();
         }
       };
@@ -442,6 +452,7 @@
         activeRecognition = null;
         isRecording = false;
         isStopping = false;
+        lastRecordingDurationMs = recordingStartedAt ? (Date.now() - recordingStartedAt) : 0;
         recordingStartedAt = 0;
         recordedFinalTranscript = "";
         recordedInterimTranscript = "";
