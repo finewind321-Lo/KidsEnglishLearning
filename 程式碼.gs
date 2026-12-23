@@ -13,6 +13,8 @@
 const TIMEZONE = "Asia/Taipei";
 const PROP_SHEET_ID = "LEARNING_SPREADSHEET_ID";
 const PROP_GEMINI_API_KEY = "GEMINI_API_KEY";
+const PROP_TTS_FOLDER_ID = "TTS_CACHE_FOLDER_ID";
+const TTS_CACHE_FOLDER_NAME = "KidsEng_TTS_Cache";
 const ADMIN_PIN = "10010227";
 
 const UNIT_CATALOG = [
@@ -94,9 +96,12 @@ function doPost(e) {
   }
   const action = String(payload.action || payload.eventType || "practice").trim();
 
-  // ---------------- 0. Gemini 雲端語音轉文字（不需鎖定試算表） ----------------
+  // ---------------- 0. Gemini 雲端語音轉文字 / 真人語音合成（不需鎖定試算表） ----------------
   if (action === "transcribe_audio") {
     return handleTranscribeAudio(payload);
+  }
+  if (action === "tts_audio") {
+    return handleSynthesizeAudio(payload);
   }
 
   const lock = LockService.getScriptLock();
@@ -643,36 +648,36 @@ function handleTranscribeAudio(payload) {
     const cleanMime = rawMime.split(";")[0].trim() || "audio/mp4";
 
     const promptText =
-      "You are an English speech-to-text transcriber for an elementary school student practicing English pronunciation. " +
-      "Transcribe ONLY the exact English words actually spoken in this audio. " +
-      "Do NOT translate, do NOT explain, do NOT add quotes or extra commentary, and do NOT guess or hallucinate words that were not spoken. " +
-      "If the audio is silent or has no recognizable English speech, reply with an empty string.";
+      "Transcribe ONLY the exact English words spoken in this audio. " +
+      "No translation, no quotes, no explanation. Return empty string if silent.";
 
-    const requestBody = {
-      contents: [
-        {
-          parts: [
-            { text: promptText },
-            {
-              inlineData: {
-                mimeType: cleanMime,
-                data: audioBase64
-              }
-            }
-          ]
-        }
-      ],
-      generationConfig: {
-        temperature: 0,
-        maxOutputTokens: 120
-      }
-    };
-
-    const models = ["gemini-flash-latest", "gemini-flash-lite-latest", "gemini-2.5-flash"];
+    // 優先使用低延遲 Lite 模型並關閉思考模式（thinkingBudget: 0），大幅縮短辨識等待時間
+    const attempts = [
+      { model: "gemini-flash-lite-latest", genConfig: { temperature: 0, maxOutputTokens: 60, thinkingConfig: { thinkingBudget: 0 } } },
+      { model: "gemini-flash-lite-latest", genConfig: { temperature: 0, maxOutputTokens: 60 } },
+      { model: "gemini-flash-latest", genConfig: { temperature: 0, maxOutputTokens: 60, thinkingConfig: { thinkingBudget: 0 } } },
+      { model: "gemini-flash-latest", genConfig: { temperature: 0, maxOutputTokens: 60 } }
+    ];
     let lastError = "";
 
-    for (let i = 0; i < models.length; i++) {
-      const model = models[i];
+    for (let i = 0; i < attempts.length; i++) {
+      const model = attempts[i].model;
+      const requestBody = {
+        contents: [
+          {
+            parts: [
+              { text: promptText },
+              {
+                inlineData: {
+                  mimeType: cleanMime,
+                  data: audioBase64
+                }
+              }
+            ]
+          }
+        ],
+        generationConfig: attempts[i].genConfig
+      };
       const endpoint =
         "https://generativelanguage.googleapis.com/v1beta/models/" +
         model +
@@ -700,7 +705,8 @@ function handleTranscribeAudio(payload) {
             ? data.candidates[0].content.parts
             : [];
         const transcript = parts
-          .map(function (p) { return p && p.text ? String(p.text) : ""; })
+          .filter(function (p) { return p && !p.thought && p.text; })
+          .map(function (p) { return String(p.text); })
           .join(" ")
           .replace(/^["'「『\s]+|["'」』\s]+$/g, "")
           .replace(/\s+/g, " ")
@@ -719,8 +725,8 @@ function handleTranscribeAudio(payload) {
           : ("HTTP " + code);
       lastError = model + ": " + apiErrMsg;
 
-      // 400/401/403 為金鑰或請求問題，直接回傳不重複嘗試
-      if (code === 400 || code === 401 || code === 403) break;
+      // 401/403 為金鑰權限問題，直接回傳不重複嘗試；400 可能是 thinkingConfig 不相容，允許自動降級重試
+      if (code === 401 || code === 403) break;
     }
 
     return jsonResponse({ ok: false, error: "Gemini 語音辨識失敗（" + lastError + "）" });
@@ -730,6 +736,291 @@ function handleTranscribeAudio(payload) {
       error: "雲端語音辨識發生例外：" + String(err && err.message ? err.message : err)
     });
   }
+}
+
+function getOrCreateTtsCacheFolder() {
+  const props = PropertiesService.getScriptProperties();
+  const savedId = props.getProperty(PROP_TTS_FOLDER_ID);
+  if (savedId) {
+    try {
+      const f = DriveApp.getFolderById(savedId);
+      if (f && !f.isTrashed()) return f;
+    } catch (e) {}
+  }
+
+  const existing = DriveApp.getFoldersByName(TTS_CACHE_FOLDER_NAME);
+  if (existing.hasNext()) {
+    const folder = existing.next();
+    props.setProperty(PROP_TTS_FOLDER_ID, folder.getId());
+    return folder;
+  }
+
+  const folder = DriveApp.createFolder(TTS_CACHE_FOLDER_NAME);
+  props.setProperty(PROP_TTS_FOLDER_ID, folder.getId());
+  return folder;
+}
+
+function buildTtsCacheKey(voiceName, text) {
+  const normalized = String(voiceName || "Kore").trim().toLowerCase() + "|" + String(text || "").trim().toLowerCase().replace(/\s+/g, " ");
+  const digest = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, normalized, Utilities.Charset.UTF_8);
+  let hex = "";
+  for (let i = 0; i < digest.length; i++) {
+    const b = (digest[i] < 0 ? digest[i] + 256 : digest[i]);
+    hex += ("0" + b.toString(16)).slice(-2);
+  }
+  return "tts_" + hex.slice(0, 24);
+}
+
+function buildSafeWavFileName(cacheKey, mimeType) {
+  const lower = String(mimeType || "").toLowerCase();
+  if (lower.includes("mpeg") || lower.includes("mp3")) return cacheKey + ".mp3";
+  if (lower.includes("ogg")) return cacheKey + ".ogg";
+  return cacheKey + ".wav";
+}
+
+function wrapPcmBytesAsWav(pcmBytes, sampleRate) {
+  const sr = Number(sampleRate) || 24000;
+  const numChannels = 1;
+  const bitsPerSample = 16;
+  const byteRate = sr * numChannels * (bitsPerSample / 8);
+  const blockAlign = numChannels * (bitsPerSample / 8);
+  const dataSize = pcmBytes.length;
+  const buffer = new ArrayBuffer(44 + dataSize);
+  const view = new DataView(buffer);
+
+  const writeStr = function (offset, str) {
+    for (let i = 0; i < str.length; i++) view.setUint8(offset + i, str.charCodeAt(i));
+  };
+
+  writeStr(0, "RIFF");
+  view.setUint32(4, 36 + dataSize, true);
+  writeStr(8, "WAVE");
+  writeStr(12, "fmt ");
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, numChannels, true);
+  view.setUint32(24, sr, true);
+  view.setUint32(28, byteRate, true);
+  view.setUint16(32, blockAlign, true);
+  view.setUint16(34, bitsPerSample, true);
+  writeStr(36, "data");
+  view.setUint32(40, dataSize, true);
+
+  const outBytes = new Uint8Array(buffer);
+  for (let i = 0; i < dataSize; i++) {
+    outBytes[44 + i] = pcmBytes[i] & 0xff;
+  }
+
+  // Utilities.newBlob 接受有號 byte array (-128 ~ 127)
+  const signed = new Array(outBytes.length);
+  for (let i = 0; i < outBytes.length; i++) {
+    signed[i] = outBytes[i] > 127 ? outBytes[i] - 256 : outBytes[i];
+  }
+  return signed;
+}
+
+function readTtsFromDriveCache(cacheKey) {
+  try {
+    const folder = getOrCreateTtsCacheFolder();
+    const candidates = [cacheKey + ".wav", cacheKey + ".mp3", cacheKey + ".ogg"];
+    for (let i = 0; i < candidates.length; i++) {
+      const files = folder.getFilesByName(candidates[i]);
+      if (files.hasNext()) {
+        const file = files.next();
+        if (!file.isTrashed()) {
+          const blob = file.getBlob();
+          const bytes = blob.getBytes();
+          const mime = String(file.getDescription() || blob.getContentType() || "audio/wav").trim() || "audio/wav";
+          return {
+            audioBase64: Utilities.base64Encode(bytes),
+            mimeType: mime,
+            fileName: file.getName()
+          };
+        }
+      }
+    }
+  } catch (e) {
+    Logger.log("⚠️ Drive TTS 快取讀取略過：" + e);
+  }
+  return null;
+}
+
+function saveTtsToDriveCache(cacheKey, audioBase64, rawMimeType, textPreview) {
+  try {
+    const folder = getOrCreateTtsCacheFolder();
+    const lower = String(rawMimeType || "").toLowerCase();
+    const decoded = Utilities.base64Decode(audioBase64);
+    let finalBytes = decoded;
+    let finalMime = String(rawMimeType || "audio/wav").split(";")[0].trim() || "audio/wav";
+
+    if (lower.includes("pcm") || lower.includes("l16")) {
+      const rateMatch = lower.match(/rate=(\d+)/);
+      const sampleRate = rateMatch ? Number(rateMatch[1]) : 24000;
+      finalBytes = wrapPcmBytesAsWav(decoded, sampleRate);
+      finalMime = "audio/wav";
+    }
+
+    const fileName = buildSafeWavFileName(cacheKey, finalMime);
+    const existing = folder.getFilesByName(fileName);
+    if (existing.hasNext()) {
+      return {
+        audioBase64: Utilities.base64Encode(finalBytes),
+        mimeType: finalMime,
+        fileName: fileName
+      };
+    }
+
+    const blob = Utilities.newBlob(finalBytes, finalMime, fileName);
+    const created = folder.createFile(blob);
+    created.setDescription(finalMime);
+    return {
+      audioBase64: Utilities.base64Encode(finalBytes),
+      mimeType: finalMime,
+      fileName: created.getName()
+    };
+  } catch (e) {
+    Logger.log("⚠️ Drive TTS 快取寫入略過（" + String(textPreview || "").slice(0, 20) + "）：" + e);
+    return null;
+  }
+}
+
+function handleSynthesizeAudio(payload) {
+  try {
+    const text = String(payload.text || "").trim();
+    if (!text) {
+      return jsonResponse({ ok: false, error: "缺少要朗讀的文字（text）。" });
+    }
+    if (text.length > 800) {
+      return jsonResponse({ ok: false, error: "單次朗讀文字過長（上限 800 字元）。" });
+    }
+
+    const voiceName = String(payload.voiceName || "Kore").trim() || "Kore";
+    const cacheKey = buildTtsCacheKey(voiceName, text);
+
+    // ① 先查 Google Drive 共用快取：命中就直接回傳，完全不消耗 Gemini API 額度
+    const cachedHit = readTtsFromDriveCache(cacheKey);
+    if (cachedHit) {
+      return jsonResponse({
+        ok: true,
+        audioBase64: cachedHit.audioBase64,
+        mimeType: cachedHit.mimeType,
+        cached: true,
+        source: "drive",
+        voiceName: voiceName
+      });
+    }
+
+    // ② Drive 沒有才呼叫 Gemini TTS 生成
+    const apiKey = String(PropertiesService.getScriptProperties().getProperty(PROP_GEMINI_API_KEY) || "").trim();
+    if (!apiKey) {
+      return jsonResponse({
+        ok: false,
+        error: "尚未在 Google Apps Script「指令碼屬性」設定 GEMINI_API_KEY。"
+      });
+    }
+
+    const ttsPrompt = "Read the following English text clearly and naturally for an elementary school learner:\n" + text;
+
+    const requestBody = {
+      contents: [
+        {
+          parts: [
+            { text: ttsPrompt }
+          ]
+        }
+      ],
+      generationConfig: {
+        responseModalities: ["AUDIO"],
+        speechConfig: {
+          voiceConfig: {
+            prebuiltVoiceConfig: {
+              voiceName: voiceName
+            }
+          }
+        }
+      }
+    };
+
+    const models = ["gemini-2.5-flash-preview-tts", "gemini-3.8-flash-tts"];
+    let lastError = "";
+
+    for (let i = 0; i < models.length; i++) {
+      const model = models[i];
+      const endpoint =
+        "https://generativelanguage.googleapis.com/v1beta/models/" +
+        model +
+        ":generateContent?key=" +
+        encodeURIComponent(apiKey);
+
+      const resp = UrlFetchApp.fetch(endpoint, {
+        method: "post",
+        contentType: "application/json",
+        payload: JSON.stringify(requestBody),
+        muteHttpExceptions: true
+      });
+
+      const code = resp.getResponseCode();
+      const respText = resp.getContentText();
+      let data = null;
+      try { data = JSON.parse(respText); } catch (e) {}
+
+      if (code >= 200 && code < 300 && data) {
+        const parts =
+          data.candidates &&
+          data.candidates[0] &&
+          data.candidates[0].content &&
+          data.candidates[0].content.parts
+            ? data.candidates[0].content.parts
+            : [];
+        const audioPart = parts.find(function (p) {
+          return p && p.inlineData && p.inlineData.data;
+        });
+
+        if (audioPart) {
+          const rawB64 = audioPart.inlineData.data;
+          const rawMime = audioPart.inlineData.mimeType || "audio/L16;codec=pcm;rate=24000";
+
+          // ③ 同步存進 Google Drive 共用快取（若為 PCM 會先轉成標準可播 WAV）
+          const saved = saveTtsToDriveCache(cacheKey, rawB64, rawMime, text);
+
+          return jsonResponse({
+            ok: true,
+            audioBase64: saved ? saved.audioBase64 : rawB64,
+            mimeType: saved ? saved.mimeType : rawMime,
+            cached: false,
+            source: "gemini",
+            savedToDrive: Boolean(saved),
+            model: model,
+            voiceName: voiceName
+          });
+        }
+        lastError = model + ": 回應中未包含音訊資料";
+        continue;
+      }
+
+      const apiErrMsg =
+        data && data.error && data.error.message
+          ? data.error.message
+          : ("HTTP " + code);
+      lastError = model + ": " + apiErrMsg;
+
+      if (code === 401 || code === 403) break;
+    }
+
+    return jsonResponse({ ok: false, error: "Gemini 真人語音合成失敗（" + lastError + "）" });
+  } catch (err) {
+    return jsonResponse({
+      ok: false,
+      error: "雲端語音合成發生例外：" + String(err && err.message ? err.message : err)
+    });
+  }
+}
+
+function 測試Gemini真人語音() {
+  const folder = getOrCreateTtsCacheFolder();
+  Logger.log("📁 Drive 快取資料夾：" + folder.getName() + "（" + folder.getUrl() + "）");
+  const res = handleSynthesizeAudio({ text: "Hello! Good morning!" });
+  Logger.log(res.getContent().slice(0, 300));
 }
 
 function jsonResponse(obj) {

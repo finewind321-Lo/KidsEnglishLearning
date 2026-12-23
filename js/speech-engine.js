@@ -7,6 +7,12 @@
   let cachedEnVoice = null;
   let currentUtterance = null;
   let speakTimer = null;
+  let ttsAudio = null;
+  let ttsAudioUnlocked = false;
+  let ttsSpeakSeq = 0;
+  const ttsAudioCache = new Map();
+  const ttsPendingMap = new Map();
+  const SILENT_WAV_DATA_URI = "data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA";
 
   let activeRecognition = null;
   let activeMediaRecorder = null;
@@ -118,16 +124,144 @@
   }
 
   function cancelTTS() {
+    ttsSpeakSeq++;
     if (speakTimer) {
       clearTimeout(speakTimer);
       speakTimer = null;
+    }
+    if (ttsAudio) {
+      try {
+        ttsAudio.pause();
+        ttsAudio.currentTime = 0;
+      } catch (e) {}
     }
     if ("speechSynthesis" in window && (window.speechSynthesis.speaking || window.speechSynthesis.pending)) {
       try { window.speechSynthesis.cancel(); } catch (e) {}
     }
   }
 
-  function speakText(text, rate = 1.0) {
+  function ensureTtsAudioElement() {
+    if (!ttsAudio) {
+      ttsAudio = new Audio();
+      ttsAudio.preload = "auto";
+      ttsAudio.playsInline = true;
+    }
+    if (!ttsAudioUnlocked) {
+      ttsAudioUnlocked = true;
+      try {
+        ttsAudio.src = SILENT_WAV_DATA_URI;
+        const p = ttsAudio.play();
+        if (p && typeof p.catch === "function") p.catch(() => {});
+      } catch (e) {}
+    }
+    return ttsAudio;
+  }
+
+  function base64ToBytes(b64) {
+    const bin = atob(b64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return bytes;
+  }
+
+  function wrapPcmAsWavBlob(pcmBytes, sampleRate) {
+    const sr = Number(sampleRate) || 24000;
+    const numChannels = 1;
+    const bitsPerSample = 16;
+    const byteRate = sr * numChannels * (bitsPerSample / 8);
+    const blockAlign = numChannels * (bitsPerSample / 8);
+    const dataSize = pcmBytes.byteLength;
+    const buffer = new ArrayBuffer(44 + dataSize);
+    const view = new DataView(buffer);
+
+    const writeStr = (offset, str) => {
+      for (let i = 0; i < str.length; i++) view.setUint8(offset + i, str.charCodeAt(i));
+    };
+
+    writeStr(0, "RIFF");
+    view.setUint32(4, 36 + dataSize, true);
+    writeStr(8, "WAVE");
+    writeStr(12, "fmt ");
+    view.setUint32(16, 16, true);
+    view.setUint16(20, 1, true);
+    view.setUint16(22, numChannels, true);
+    view.setUint32(24, sr, true);
+    view.setUint32(28, byteRate, true);
+    view.setUint16(32, blockAlign, true);
+    view.setUint16(34, bitsPerSample, true);
+    writeStr(36, "data");
+    view.setUint32(40, dataSize, true);
+
+    new Uint8Array(buffer, 44).set(pcmBytes);
+    return new Blob([buffer], { type: "audio/wav" });
+  }
+
+  function buildAudioBlob(audioBase64, mimeType) {
+    const rawMime = String(mimeType || "audio/L16;codec=pcm;rate=24000");
+    const lower = rawMime.toLowerCase();
+    const bytes = base64ToBytes(audioBase64);
+    if (lower.includes("pcm") || lower.includes("l16")) {
+      const rateMatch = lower.match(/rate=(\d+)/);
+      const sampleRate = rateMatch ? Number(rateMatch[1]) : 24000;
+      return wrapPcmAsWavBlob(bytes, sampleRate);
+    }
+    const cleanMime = rawMime.split(";")[0].trim() || "audio/wav";
+    return new Blob([bytes], { type: cleanMime });
+  }
+
+  function cacheAudioUrl(key, url) {
+    if (ttsAudioCache.size >= 80) {
+      const firstKey = ttsAudioCache.keys().next().value;
+      const oldUrl = ttsAudioCache.get(firstKey);
+      if (oldUrl) {
+        try { URL.revokeObjectURL(oldUrl); } catch (e) {}
+      }
+      ttsAudioCache.delete(firstKey);
+    }
+    ttsAudioCache.set(key, url);
+  }
+
+  function fetchGeminiTtsUrl(text) {
+    const cacheKey = String(text || "").trim().toLowerCase().replace(/\s+/g, " ");
+    // ① 先查本次頁面記憶體快取（0ms，重整後清空）
+    if (ttsAudioCache.has(cacheKey)) {
+      return Promise.resolve(ttsAudioCache.get(cacheKey));
+    }
+    if (ttsPendingMap.has(cacheKey)) {
+      return ttsPendingMap.get(cacheKey);
+    }
+
+    // ② 向 Google Apps Script 請求（後端會先查 Google Drive，沒有才呼叫 Gemini 並存回 Drive）
+    const apiUrl = getGasApiUrl();
+    if (!apiUrl) return Promise.reject(new Error("no GAS_API_URL"));
+
+    const promise = fetch(apiUrl, {
+      method: "POST",
+      headers: { "Content-Type": "text/plain;charset=utf-8" },
+      body: JSON.stringify({
+        action: "tts_audio",
+        text: text
+      })
+    })
+      .then(res => res.json())
+      .then(data => {
+        if (!data || !data.ok || !data.audioBase64) {
+          throw new Error((data && data.error) || "TTS failed");
+        }
+        const blob = buildAudioBlob(data.audioBase64, data.mimeType);
+        const blobUrl = URL.createObjectURL(blob);
+        cacheAudioUrl(cacheKey, blobUrl);
+        return blobUrl;
+      })
+      .finally(() => {
+        ttsPendingMap.delete(cacheKey);
+      });
+
+    ttsPendingMap.set(cacheKey, promise);
+    return promise;
+  }
+
+  function speakWithBrowserTTS(text, rate = 1.0) {
     if (!("speechSynthesis" in window) || !text) return;
     const synth = window.speechSynthesis;
     if (speakTimer) {
@@ -156,6 +290,42 @@
     } else {
       synth.speak(utterance);
     }
+  }
+
+  function speakText(text, rate = 1.0) {
+    const cleanText = String(text || "").trim();
+    if (!cleanText) return;
+
+    const apiUrl = getGasApiUrl();
+    if (!apiUrl) {
+      cancelTTS();
+      speakWithBrowserTTS(cleanText, rate);
+      return;
+    }
+
+    cancelTTS();
+    const mySeq = ttsSpeakSeq;
+    const audio = ensureTtsAudioElement();
+    const safeRate = Math.max(0.5, Math.min(2.0, Number(rate) || 1.0));
+
+    fetchGeminiTtsUrl(cleanText)
+      .then(blobUrl => {
+        if (mySeq !== ttsSpeakSeq) return;
+        audio.src = blobUrl;
+        audio.playbackRate = safeRate;
+        if ("preservesPitch" in audio) audio.preservesPitch = true;
+        else if ("webkitPreservesPitch" in audio) audio.webkitPreservesPitch = true;
+        audio.volume = 1.0;
+        const playPromise = audio.play();
+        if (playPromise && typeof playPromise.catch === "function") {
+          playPromise.catch(() => {
+            if (mySeq === ttsSpeakSeq) speakWithBrowserTTS(cleanText, safeRate);
+          });
+        }
+      })
+      .catch(() => {
+        if (mySeq === ttsSpeakSeq) speakWithBrowserTTS(cleanText, safeRate);
+      });
   }
 
   function initIosAudioTip() {
@@ -571,9 +741,16 @@
       }
 
       const preferredMime = pickBestRecorderMimeType();
-      const recorder = preferredMime
-        ? new MediaRecorder(stream, { mimeType: preferredMime })
-        : new MediaRecorder(stream);
+      let recorder = null;
+      try {
+        const recOpts = { audioBitsPerSecond: 24000 };
+        if (preferredMime) recOpts.mimeType = preferredMime;
+        recorder = new MediaRecorder(stream, recOpts);
+      } catch (optErr) {
+        recorder = preferredMime
+          ? new MediaRecorder(stream, { mimeType: preferredMime })
+          : new MediaRecorder(stream);
+      }
 
       activeMediaStream = stream;
       activeMediaRecorder = recorder;
