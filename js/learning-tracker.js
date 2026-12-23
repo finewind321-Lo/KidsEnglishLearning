@@ -310,10 +310,11 @@
         opt.textContent = "（目前尚無使用者資料）";
         selectEl.appendChild(opt);
       } else {
+        const totalLv = getTotalLevels();
         studentsList.forEach(st => {
           const opt = document.createElement("option");
           opt.value = st.name;
-          opt.textContent = `${st.name}（已完成 ${st.completedLevel}/10 關｜開始：${st.startDate}）`;
+          opt.textContent = `${st.name}（已完成 ${st.completedLevel}/${totalLv} 關｜開始：${st.startDate}）`;
           selectEl.appendChild(opt);
         });
         if (currentStudent && studentsList.some(s => s.name === currentStudent.name)) selectEl.value = currentStudent.name;
@@ -431,13 +432,14 @@
       selectedLoginCandidate = currentStudent ? currentStudent.name : studentsList[0].name;
     }
 
+    const totalLv = getTotalLevels();
     studentsList.forEach(st => {
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = `lt-user-item ${st.name === selectedLoginCandidate ? "selected" : ""}`;
       const progressLabel = st.unlockedLevel <= 0
         ? `⏳ ${st.startDate} 開始`
-        : (st.completedLevel >= 10 ? "🏆 全部完成" : `進度 ${st.completedLevel}/10 關`);
+        : (st.completedLevel >= totalLv ? "🏆 全部完成" : `進度 ${st.completedLevel}/${totalLv} 關`);
       btn.innerHTML = `<span>🎓 ${escapeHtml(st.name)}</span><span class="lt-student-meta">${progressLabel}</span>`;
       btn.onclick = () => {
         selectedLoginCandidate = st.name;
@@ -538,9 +540,10 @@
 
   function getCourseMetaById(courseId) {
     const list = getCoursesManifest();
-    const match = list.find(c => c.id === courseId);
+    const key = String(courseId || "").trim().toLowerCase();
+    const match = list.find(c => String(c.id || "").toLowerCase() === key);
     if (match) return match;
-    if (courseId === "EngL2") return { id: "EngL2", levelOffset: 5, days: 5, icon: "📗", title: "EngL2" };
+    if (key === "engl2") return { id: "EngL2", levelOffset: 5, days: 5, icon: "📗", title: "EngL2" };
     return { id: "EngL1", levelOffset: 0, days: 5, icon: "📘", title: "EngL1" };
   }
 

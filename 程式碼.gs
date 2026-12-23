@@ -387,7 +387,7 @@ function ensureSheetsInitialized(ss) {
     const headers = [
       "學生姓名",
       "開始日期 (YYYY-MM-DD)",
-      "已完成最高關卡 (0~10)",
+      "已完成最高關卡 (0~" + MAX_LEVEL + ")",
       "最後過關日期",
       "每日限過一關 (是/否)",
       "備註說明",
@@ -471,7 +471,7 @@ function ensureSheetsInitialized(ss) {
       ["1. 第一次登入建立帳號", "使用者首次開啟網頁時，可直接建立「使用者名稱」與「登入密碼」，系統會自動寫入「學生設定」並以當天為開始日期。"],
       ["2. 管理者解鎖與清除資料", "點擊網頁右上角的小勾勾並輸入管理者密碼，即可解開所有鎖定單元，並出現「清除資料」可刪除所選使用者的帳號與紀錄。"],
       ["3. 不能提早學習如何運作？", "一般模式下採用雙重把關：① 日期必須到達（從開始日期算起第 N 天） ② 前一關必須完成故事四維闖關，才會開放下一關。"],
-      ["4. 如何調整開始日期或手動跳關？", "直接在「學生設定」修改該學生的「開始日期 (YYYY-MM-DD)」或「已完成最高關卡 (0~10)」即可。"],
+      ["4. 如何調整開始日期或手動跳關？", "直接在「學生設定」修改該學生的「開始日期 (YYYY-MM-DD)」或「已完成最高關卡 (0~" + MAX_LEVEL + ")」即可。"],
       ["", ""],
       ["📚 關卡編號對照表", "單元名稱"]
     ];
@@ -882,8 +882,8 @@ function handleSynthesizeAudio(payload) {
     if (!text) {
       return jsonResponse({ ok: false, error: "缺少要朗讀的文字（text）。" });
     }
-    if (text.length > 800) {
-      return jsonResponse({ ok: false, error: "單次朗讀文字過長（上限 800 字元）。" });
+    if (text.length > 2500) {
+      return jsonResponse({ ok: false, error: "單次朗讀文字過長（上限 2500 字元）。" });
     }
 
     const voiceName = String(payload.voiceName || "Kore").trim() || "Kore";

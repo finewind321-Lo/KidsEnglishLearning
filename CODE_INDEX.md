@@ -26,7 +26,7 @@
 
 ## 2. 前端模組載入順序與全域物件介面
 
-`course.html` 依序載入以下腳本（目前快取版本：`?v=20261223m15`）：
+`course.html` 依序載入以下腳本（目前快取版本：`?v=20261223m16`）：
 
 1. **`config.js`** ➔ `window.APP_CONFIG`
    - `GAS_API_URL`: Google Apps Script 部署之 `/exec` 網址

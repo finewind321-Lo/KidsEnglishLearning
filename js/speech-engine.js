@@ -311,10 +311,11 @@
     fetchGeminiTtsUrl(cleanText)
       .then(blobUrl => {
         if (mySeq !== ttsSpeakSeq) return;
-        audio.src = blobUrl;
-        audio.playbackRate = safeRate;
         if ("preservesPitch" in audio) audio.preservesPitch = true;
         else if ("webkitPreservesPitch" in audio) audio.webkitPreservesPitch = true;
+        audio.defaultPlaybackRate = safeRate;
+        audio.src = blobUrl;
+        audio.playbackRate = safeRate;
         audio.volume = 1.0;
         const playPromise = audio.play();
         if (playPromise && typeof playPromise.catch === "function") {

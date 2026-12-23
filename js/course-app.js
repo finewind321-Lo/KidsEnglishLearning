@@ -766,10 +766,23 @@
     syncWithStudentState: syncWithStudentState
   };
 
-  document.addEventListener("DOMContentLoaded", () => {
+  function bindWriteInputEvents() {
     const writeInput = document.getElementById("write-input");
-    if (writeInput) writeInput.addEventListener("input", updateBlankPreview);
-  });
+    if (!writeInput) return;
+    writeInput.addEventListener("input", updateBlankPreview);
+    writeInput.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        checkWriting();
+      }
+    });
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", bindWriteInputEvents);
+  } else {
+    bindWriteInputEvents();
+  }
 
   hydrateCourseShell();
   renderCourseNav(null);
