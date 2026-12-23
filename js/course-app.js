@@ -10,6 +10,14 @@
     return;
   }
 
+  const MANIFEST = Array.isArray(window.COURSES_MANIFEST) ? window.COURSES_MANIFEST : [];
+  const ACTIVE_META = window.ACTIVE_COURSE_META || MANIFEST.find(c => c.id === COURSE.pageId) || {
+    id: COURSE.pageId,
+    title: COURSE.storyTitle || COURSE.pageId,
+    headerIcon: "📚",
+    subtitle: ""
+  };
+
   const DAY_MODULES = COURSE.dayModules;
   const LEVEL_OFFSET = COURSE.levelOffset || 0;
   const DAY_PREFIX = COURSE.dayPrefix || "Day";
@@ -46,9 +54,79 @@
 
   function getMaxUnlockedDay() {
     if (!window.LearningTracker) return TOTAL_DAYS;
+    if (typeof window.LearningTracker.getMaxDayForCourse === "function") {
+      return window.LearningTracker.getMaxDayForCourse(LEVEL_OFFSET, TOTAL_DAYS);
+    }
     return COURSE.pageId === "EngL2"
       ? window.LearningTracker.getMaxEngL2Day()
       : window.LearningTracker.getMaxEngL1Day();
+  }
+
+  function hydrateCourseShell() {
+    const hTitle = document.getElementById("course-header-title");
+    const hSub = document.getElementById("course-header-subtitle");
+    const iosBtn = document.getElementById("ios-test-btn");
+    const s0Desc = document.getElementById("stage-0-desc");
+    const lockHint = document.getElementById("story-lock-status");
+    const unlockedTitle = document.getElementById("story-unlocked-title");
+    const tabStory = document.getElementById("tab-story");
+    const tabVocab = document.getElementById("tab-vocab");
+    const tabPractice = document.getElementById("tab-practice");
+
+    if (hTitle) hTitle.textContent = `${ACTIVE_META.headerIcon || "📚"} ${ACTIVE_META.title || COURSE.storyTitle}（${COURSE.pageId}）`;
+    if (hSub && ACTIVE_META.subtitle) hSub.textContent = ACTIVE_META.subtitle;
+    if (iosBtn && ACTIVE_META.iosTestPhrase) {
+      iosBtn.onclick = () => speakText(ACTIVE_META.iosTestPhrase, 0.95);
+    }
+    if (s0Desc && ACTIVE_META.listenDesc) s0Desc.textContent = ACTIVE_META.listenDesc;
+    if (lockHint && ACTIVE_META.lockHint) lockHint.textContent = ACTIVE_META.lockHint;
+    if (unlockedTitle) unlockedTitle.textContent = ACTIVE_META.title || COURSE.storyTitle || COURSE.pageId;
+    if (ACTIVE_META.tabs) {
+      if (tabStory && ACTIVE_META.tabs.story) tabStory.textContent = ACTIVE_META.tabs.story;
+      if (tabVocab && ACTIVE_META.tabs.vocab) tabVocab.textContent = ACTIVE_META.tabs.vocab;
+      if (tabPractice && ACTIVE_META.tabs.practice) tabPractice.textContent = ACTIVE_META.tabs.practice;
+    }
+  }
+
+  function renderCourseNav(student) {
+    const nav = document.getElementById("top-nav");
+    if (!nav || !MANIFEST.length) return;
+    nav.innerHTML = "";
+
+    const completed = student ? (student.completedLevel || 0) : 0;
+
+    MANIFEST.forEach(c => {
+      const a = document.createElement("a");
+      const firstLv = (c.levelOffset || 0) + 1;
+      const isActive = c.id === COURSE.pageId;
+      const isUnlocked = window.LearningTracker
+        ? window.LearningTracker.isLevelUnlocked(firstLv)
+        : firstLv === 1;
+
+      if (isActive) {
+        a.href = `./course.html?id=${encodeURIComponent(c.id)}`;
+        a.style.background = c.activeBg || "#2563eb";
+        a.style.color = "#ffffff";
+        a.textContent = `${c.icon || "📘"} ${c.id}`;
+      } else if (isUnlocked) {
+        a.href = `./course.html?id=${encodeURIComponent(c.id)}`;
+        a.style.background = c.idleBg || "#e0e7ff";
+        a.style.color = c.idleColor || "#2563eb";
+        a.textContent = `${c.icon || "📘"} ${c.id}`;
+      } else {
+        const reqCount = c.levelOffset || 0;
+        const doneCount = Math.min(reqCount, completed);
+        a.href = "javascript:void(0)";
+        a.className = "top-nav-locked";
+        a.textContent = `🔒 ${c.id}（${doneCount}/${reqCount}）`;
+        a.onclick = (ev) => {
+          ev.preventDefault();
+          if (window.LearningTracker) window.LearningTracker.showLockedNotice(firstLv);
+          return false;
+        };
+      }
+      nav.appendChild(a);
+    });
   }
 
   function getActiveDays() {
@@ -627,28 +705,7 @@
   function syncWithStudentState(student) {
     const isAdmin = window.LearningTracker ? window.LearningTracker.isAdmin() : false;
 
-    if (COURSE.hasEngL2NavGuard) {
-      const navL2 = document.getElementById("nav-engl2");
-      if (navL2) {
-        const l2Unlocked = window.LearningTracker ? window.LearningTracker.isLevelUnlocked(6) : false;
-        if (l2Unlocked) {
-          navL2.href = "./EngL2.html";
-          navL2.classList.remove("top-nav-locked");
-          navL2.textContent = "📗 切換到 EngL2";
-          navL2.onclick = null;
-        } else {
-          const doneDays = student ? Math.min(5, student.completedLevel || 0) : 0;
-          navL2.href = "javascript:void(0)";
-          navL2.classList.add("top-nav-locked");
-          navL2.textContent = `🔒 EngL2（需完成 EngL1 ${doneDays}/5）`;
-          navL2.onclick = (ev) => {
-            ev.preventDefault();
-            if (window.LearningTracker) window.LearningTracker.showLockedNotice(6);
-            return false;
-          };
-        }
-      }
-    }
+    renderCourseNav(student);
 
     const adminStoryBtn = document.getElementById("btn-admin-unlock-story");
     if (adminStoryBtn) adminStoryBtn.classList.toggle("hidden", !isAdmin);
@@ -714,6 +771,8 @@
     if (writeInput) writeInput.addEventListener("input", updateBlankPreview);
   });
 
+  hydrateCourseShell();
+  renderCourseNav(null);
   if (window.SpeechEngine) window.SpeechEngine.initIosAudioTip();
   if (window.LearningTracker) {
     window.LearningTracker.init({

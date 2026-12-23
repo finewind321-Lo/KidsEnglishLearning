@@ -54,11 +54,11 @@ body.theme-engl2 {
 body { margin: 0; padding: 14px; background: var(--bg); color: var(--text); display: flex; justify-content: center; }
 .app-container { width: 100%; max-width: 720px; padding-bottom: 36px; }
 
-/* 頂部頁面切換列 */
-.top-nav { display: flex; gap: 8px; margin-bottom: 12px; }
+/* 頂部頁面切換列（支援 3 篇以上自動換行） */
+.top-nav { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
 .top-nav a {
-  flex: 1; text-align: center; padding: 10px; border-radius: 10px;
-  text-decoration: none; font-weight: 700; font-size: 0.95rem;
+  flex: 1 1 110px; text-align: center; padding: 10px 8px; border-radius: 10px;
+  text-decoration: none; font-weight: 700; font-size: 0.92rem; white-space: nowrap;
 }
 .top-nav-locked {
   background: #f1f5f9 !important; color: #64748b !important;

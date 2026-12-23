@@ -526,6 +526,39 @@
   }
 
   // ================= 主畫面狀態渲染與同步 =================
+  function getCoursesManifest() {
+    return Array.isArray(window.COURSES_MANIFEST) ? window.COURSES_MANIFEST : [];
+  }
+
+  function getTotalLevels() {
+    const list = getCoursesManifest();
+    if (!list.length) return 10;
+    return list.reduce((maxLv, c) => Math.max(maxLv, (c.levelOffset || 0) + (c.days || 5)), 0);
+  }
+
+  function getCourseMetaById(courseId) {
+    const list = getCoursesManifest();
+    const match = list.find(c => c.id === courseId);
+    if (match) return match;
+    if (courseId === "EngL2") return { id: "EngL2", levelOffset: 5, days: 5, icon: "📗", title: "EngL2" };
+    return { id: "EngL1", levelOffset: 0, days: 5, icon: "📘", title: "EngL1" };
+  }
+
+  function getCourseMetaForLevel(level) {
+    const list = getCoursesManifest();
+    return list.find(c => level > (c.levelOffset || 0) && level <= (c.levelOffset || 0) + (c.days || 5)) || null;
+  }
+
+  function getMaxDayForCourse(levelOffset, totalDays) {
+    const offset = Number(levelOffset) || 0;
+    const days = Number(totalDays) || 5;
+    if (isAdminMode) return days;
+    if (!currentStudent) return 0;
+    if (offset > 0 && currentStudent.completedLevel < offset) return 0;
+    if (currentStudent.unlockedLevel <= offset) return 0;
+    return Math.min(days, currentStudent.unlockedLevel - offset);
+  }
+
   function renderTopBarAndGuard(errorMsg) {
     const nameEl = document.getElementById("lt-student-name");
     const bannerEl = document.getElementById("lt-schedule-banner");
@@ -597,10 +630,15 @@
       return;
     }
 
-    if (nameEl) nameEl.textContent = `${currentStudent.name}（已完成 ${currentStudent.completedLevel}/10 關）`;
+    const totalLv = getTotalLevels();
+    if (nameEl) nameEl.textContent = `${currentStudent.name}（已完成 ${currentStudent.completedLevel}/${totalLv} 關）`;
     if (bannerEl) bannerEl.textContent = currentStudent.banner || "";
 
-    if (currentPage === "EngL1") {
+    const activeMeta = getCourseMetaById(currentPage);
+    const activeOffset = activeMeta.levelOffset || 0;
+    const firstLevel = activeOffset + 1;
+
+    if (activeOffset === 0) {
       if (currentStudent.unlockedLevel <= 0) {
         if (mainEl) mainEl.classList.add("hidden");
         if (guardEl) {
@@ -617,16 +655,17 @@
         if (guardEl) guardEl.classList.add("hidden");
         if (mainEl) mainEl.classList.remove("hidden");
       }
-    } else if (currentPage === "EngL2") {
-      if (currentStudent.completedLevel < 5 || currentStudent.unlockedLevel < 6) {
+    } else {
+      if (currentStudent.completedLevel < activeOffset || currentStudent.unlockedLevel < firstLevel) {
         if (mainEl) mainEl.classList.add("hidden");
         if (guardEl) {
+          const prevMeta = getCourseMetaForLevel(activeOffset) || getCourseMetaById("EngL1");
           guardEl.classList.remove("hidden");
           guardIcon.textContent = "🔒";
-          guardTitle.textContent = "EngL2 尚未開放（需先完成 EngL1 全部 5 天）";
-          guardDesc.textContent = getLockReason(6);
+          guardTitle.textContent = `${activeMeta.id} 尚未開放（需先完成前面全部 ${activeOffset} 關）`;
+          guardDesc.textContent = getLockReason(firstLevel);
           guardActions.innerHTML = `
-            <a href="./EngL1.html" style="padding: 11px 18px; border-radius: 10px; background: #2563eb; color: #fff; text-decoration: none; font-weight: 700;">📘 返回 EngL1 繼續闖關</a>
+            <a href="./course.html?id=${encodeURIComponent(prevMeta.id)}" style="padding: 11px 18px; border-radius: 10px; background: #2563eb; color: #fff; text-decoration: none; font-weight: 700;">${prevMeta.icon || "📘"} 返回 ${prevMeta.id} 繼續闖關</a>
             <button type="button" class="lt-mini-btn" style="padding: 11px 14px;" onclick="LearningTracker.openAuthModal('login')">🔄 切換使用者</button>
           `;
         }
@@ -700,13 +739,16 @@
 
   function getLockReason(level) {
     if (isAdminMode) return "";
+    const targetMeta = getCourseMetaForLevel(level);
+    const targetOffset = targetMeta ? (targetMeta.levelOffset || 0) : 0;
+    const targetName = targetMeta ? targetMeta.id : `關卡 ${level}`;
     if (!currentStudent) {
-      return level >= 6
-        ? "🔒 EngL2 需先登入並完成 EngL1 全部 5 天課程後才會開放喔！"
+      return targetOffset > 0
+        ? `🔒 ${targetName} 需先登入並完成前面全部 ${targetOffset} 關課程後才會開放喔！`
         : "🔒 請先登入使用者以確認學習進度。";
     }
-    if (level >= 6 && currentStudent.completedLevel < 5) {
-      return `🔒 EngL2 尚未開放！必須先完成 EngL1 全部 5 天課程（目前已完成 ${Math.min(5, currentStudent.completedLevel)} / 5 天）才會開放喔！`;
+    if (targetOffset > 0 && currentStudent.completedLevel < targetOffset) {
+      return `🔒 ${targetName} 尚未開放！必須先完成前面全部 ${targetOffset} 關課程（目前已完成 ${Math.min(targetOffset, currentStudent.completedLevel)} / ${targetOffset} 關）才會開放喔！`;
     }
     const lockInfo = currentStudent.unitLocks && currentStudent.unitLocks[level];
     return (lockInfo && lockInfo.reason) ? lockInfo.reason : "🔒 此單元尚未解鎖，不能提早學習喔！";
@@ -828,20 +870,15 @@
     },
     isAdmin: function () { return isAdminMode; },
     getStudent: function () { return currentStudent; },
-    getMaxEngL1Day: function () {
-      if (isAdminMode) return 5;
-      if (!currentStudent || currentStudent.unlockedLevel <= 0) return 0;
-      return Math.min(5, currentStudent.unlockedLevel);
-    },
-    getMaxEngL2Day: function () {
-      if (isAdminMode) return 5;
-      if (!currentStudent || currentStudent.completedLevel < 5 || currentStudent.unlockedLevel < 6) return 0;
-      return Math.min(5, currentStudent.unlockedLevel - 5);
-    },
+    getMaxDayForCourse: getMaxDayForCourse,
+    getMaxEngL1Day: function () { return getMaxDayForCourse(0, 5); },
+    getMaxEngL2Day: function () { return getMaxDayForCourse(5, 5); },
     isLevelUnlocked: function (level) {
       if (isAdminMode) return true;
       if (!currentStudent) return false;
-      if (level >= 6 && currentStudent.completedLevel < 5) return false;
+      const targetMeta = getCourseMetaForLevel(level);
+      const targetOffset = targetMeta ? (targetMeta.levelOffset || 0) : 0;
+      if (targetOffset > 0 && currentStudent.completedLevel < targetOffset) return false;
       return currentStudent.unlockedLevel >= level;
     },
     isLevelCompleted: function (level) {
