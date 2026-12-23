@@ -1,13 +1,13 @@
 /**
  * 發音逐字比對與麥克風檢測模組 (js/pronunciation-coach.js)
- * - 過關門檻：PASS_THRESHOLD_PCT = 73 (73%)
+ * - 過關門檻：PASS_THRESHOLD_PCT = 100 (100% 完全正確過關，錯誤無次數上限，滿分跳出鼓勵彈窗進第 3 關)
  * - 功能：
  *   1. 智慧正規化：時間(8:00->eight oclock)、縮寫、數字(0~12)、複合字、括號選念同義字如 (dad)
  *   2. 1 對 1 單字配對 + 詞尾近似容錯（>= 0.82），產生逐字紅綠燈按鈕（點擊可單獨慢速聽發音）
  *   3. 獨立麥克風音量與裝置檢測器（不與 SpeechRecognition 同時開啟，避免搶佔音訊串流）
  */
 (function () {
-  const PASS_THRESHOLD_PCT = 73;
+  const PASS_THRESHOLD_PCT = 100;
   const DIGIT_MAP = {
     "0": "zero", "1": "one", "2": "two", "3": "three", "4": "four",
     "5": "five", "6": "six", "7": "seven", "8": "eight", "9": "nine",
@@ -153,12 +153,14 @@
     const matchedCount = requiredTokens.filter(t => t.matched).length;
     const totalCount = requiredTokens.length || 1;
     const ratio = matchedCount / totalCount;
-    const pct = Math.round(ratio * 100);
+    const rawPct = Math.round(ratio * 100);
+    const passed = matchedCount === totalCount && rawPct >= PASS_THRESHOLD_PCT;
+    const pct = (!passed && rawPct >= 100) ? 99 : rawPct;
 
     return {
       pct: pct,
       ratio: ratio,
-      passed: pct >= PASS_THRESHOLD_PCT,
+      passed: passed,
       thresholdPct: PASS_THRESHOLD_PCT,
       matchedCount: matchedCount,
       totalCount: totalCount,
@@ -297,7 +299,55 @@
     }
   }
 
+  let praiseNextCb = null;
+
+  function closePraiseModal(triggerNext = false) {
+    const backdrop = document.getElementById("pc-praise-backdrop");
+    if (backdrop) backdrop.classList.add("hidden");
+    const cb = praiseNextCb;
+    praiseNextCb = null;
+    if (triggerNext && typeof cb === "function") {
+      cb();
+    }
+  }
+
+  function showPraiseModal(spokenText, onNextStage) {
+    praiseNextCb = typeof onNextStage === "function" ? onNextStage : null;
+    let backdrop = document.getElementById("pc-praise-backdrop");
+    if (!backdrop) {
+      backdrop = document.createElement("div");
+      backdrop.id = "pc-praise-backdrop";
+      backdrop.className = "lt-modal-backdrop hidden";
+      backdrop.style.zIndex = "10008";
+      backdrop.innerHTML = `
+        <div class="lt-modal" style="max-width: 350px; padding: 26px 20px;">
+          <div style="font-size: 3.4rem; line-height: 1.1; margin-bottom: 8px;">🎉</div>
+          <div style="font-size: 1.32rem; font-weight: 900; color: #15803d; margin-bottom: 6px;">100% 完全正確！你很棒！</div>
+          <div id="pc-praise-spoken" style="font-size: 0.94rem; color: #475569; margin-bottom: 18px; line-height: 1.5; word-break: break-word;"></div>
+          <button type="button" id="pc-praise-ok-btn" class="pc-btn-next" style="margin-top: 0; font-size: 1.05rem; padding: 14px;">🌟 你很棒！（進入第 3 關 ➔）</button>
+        </div>
+      `;
+      document.body.appendChild(backdrop);
+      const okBtn = backdrop.querySelector("#pc-praise-ok-btn");
+      if (okBtn) {
+        okBtn.addEventListener("click", () => closePraiseModal(true));
+      }
+      backdrop.addEventListener("click", (ev) => {
+        if (ev.target === backdrop) closePraiseModal(true);
+      });
+    }
+
+    const spokenEl = document.getElementById("pc-praise-spoken");
+    if (spokenEl) {
+      spokenEl.textContent = spokenText ? `每個單字都念對了：「${spokenText}」` : "每個單字都念得超標準！";
+    }
+    backdrop.classList.remove("hidden");
+    const okBtn = document.getElementById("pc-praise-ok-btn");
+    if (okBtn) setTimeout(() => okBtn.focus(), 50);
+  }
+
   function clearComparisonCard(containerId) {
+    closePraiseModal(false);
     const box = document.getElementById(containerId);
     if (!box) return;
     box.innerHTML = "";
@@ -372,6 +422,8 @@
     stopMicTest: stopMicTest,
     cancelRecording: stopMicTest,
     renderCard: renderComparisonCard,
-    clearCard: clearComparisonCard
+    clearCard: clearComparisonCard,
+    showPraiseModal: showPraiseModal,
+    closePraiseModal: closePraiseModal
   };
 })();

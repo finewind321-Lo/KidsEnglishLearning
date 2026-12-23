@@ -451,10 +451,7 @@
   }
 
   function revealAssistIfNeeded() {
-    if (speakAttempts >= 3) {
-      const assistBtn = document.getElementById("btn-speak-assist");
-      if (assistBtn) assistBtn.classList.remove("hidden");
-    }
+    // 依據規格：第 2 關錯誤無次數上限，必須達 100% 完全正確才可進入下一關（不提供跳過按鈕）
   }
 
   function getDiagTag(errCode) {
@@ -514,15 +511,15 @@
         if (window.LearningTracker) window.LearningTracker.recordSpeechScore(evalRes.ratio);
         ctx.showFeedback(
           "speak-feedback",
-          `✅ 發音達標！聽到：「${bestTranscript}」（準確度 ${evalRes.pct}%，門檻 ${evalRes.thresholdPct}%）`,
+          `✅ 100% 完全正確！聽到：「${bestTranscript}」`,
           true
         );
-        resetMicButton("🎤 想挑戰更高分可再念一次", true);
+        resetMicButton("🎤 再念一次", true);
       } else {
         speakAttempts++;
         ctx.showFeedback(
           "speak-feedback",
-          `⚠️ 聽到：「${bestTranscript}」（準確度 ${evalRes.pct}%，需達 ${evalRes.thresholdPct}% 過關｜第 ${speakAttempts} 次嘗試）`,
+          `⚠️ 聽到：「${bestTranscript}」（準確度 ${evalRes.pct}%，需達 100% 完全正確才可過關｜第 ${speakAttempts} 次嘗試）`,
           false
         );
         revealAssistIfNeeded();
@@ -534,6 +531,10 @@
         onSpeakSentence: (rate) => speakText(targetEn, rate),
         onNextStage: ctx.onNextStage
       });
+
+      if (evalRes.passed && typeof window.PronunciationCoach.showPraiseModal === "function") {
+        window.PronunciationCoach.showPraiseModal(bestTranscript, ctx.onNextStage);
+      }
     }
   }
 
@@ -651,9 +652,7 @@
 
         const tag = getDiagTag(err);
         if (err === "not-allowed" || err === "service-not-allowed") {
-          ctx.showFeedback("speak-feedback", `❌ 麥克風權限被阻擋（${err}），請點網址列左側鎖頭允許麥克風權限，或點下方輔助按鈕過關。${tag}`, false);
-          const assistBtn = document.getElementById("btn-speak-assist");
-          if (assistBtn) assistBtn.classList.remove("hidden");
+          ctx.showFeedback("speak-feedback", `❌ 麥克風權限被阻擋（${err}），請點網址列左側鎖頭允許麥克風權限後再試一次！${tag}`, false);
         } else if (err === "audio-capture") {
           ctx.showFeedback("speak-feedback", `❌ 找不到可用麥克風（audio-capture），請檢查電腦／手機麥克風裝置設定。${tag}`, false);
           revealAssistIfNeeded();
@@ -893,8 +892,6 @@
         `❌ 無法開啟麥克風（${err && err.message ? err.message : err}），請允許麥克風權限後再試一次！`,
         false
       );
-      const assistBtn = document.getElementById("btn-speak-assist");
-      if (assistBtn) assistBtn.classList.remove("hidden");
       resetMicButton("🎤 再念一次", true);
     }
   }
@@ -990,9 +987,7 @@
       const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
       if (!SpeechRecognition) {
         speakAttempts++;
-        ctx.showFeedback("speak-feedback", "❌ 此瀏覽器不支援語音辨識，請改用 Google Chrome 或 Safari，或點下方輔助按鈕進入下一關。", false);
-        const assistBtn = document.getElementById("btn-speak-assist");
-        if (assistBtn) assistBtn.classList.remove("hidden");
+        ctx.showFeedback("speak-feedback", "❌ 此瀏覽器不支援語音辨識，請改用 Google Chrome 或 Safari 開啟後再試一次！", false);
         return;
       }
 

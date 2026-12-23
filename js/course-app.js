@@ -521,7 +521,8 @@
     } else if (fourStage === 1) {
       if (window.SpeechEngine) window.SpeechEngine.resetStageAttempts();
       document.getElementById("speak-target").textContent = item.en;
-      document.getElementById("btn-speak-assist").classList.add("hidden");
+      const assistBtn = document.getElementById("btn-speak-assist");
+      if (assistBtn) assistBtn.classList.add("hidden");
       hideFeedback("speak-feedback");
       if (window.PronunciationCoach) window.PronunciationCoach.clearCard("speak-compare-box");
     } else if (fourStage === 2) {

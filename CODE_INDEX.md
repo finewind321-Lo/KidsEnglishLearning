@@ -15,7 +15,7 @@
 | 修改 **單一課程頁面骨架與動態載入** | `course.html` | ~220 行 | 依 `?id=EngL1` 動態載入對應資料檔；每次改 JS/CSS 只需遞增此檔的 `?v=...` 與 `CACHE_VER` |
 | 舊網址相容轉址 | `index.html` / `EngL1.html` / `EngL2.html` | ~12~20 行 | 自動導轉至 `./course.html?id=...`，保留舊書籤可用 |
 | 修改 **語音朗讀 (TTS) 或麥克風收音 (STT)** | `js/speech-engine.js` | ~882 行 | `window.SpeechEngine`：Gemini TTS（記憶體快取＋瀏覽器備援）、iOS `MediaRecorder` + Gemini STT、桌機/Android Web Speech API |
-| 修改 **73% 發音比對演算法、逐字紅綠燈、麥克風音量條** | `js/pronunciation-coach.js` | ~337 行 | `window.PronunciationCoach`：`PASS_THRESHOLD_PCT = 73`、數字與括號字正規化、防競態音量檢測 |
+| 修改 **100% 發音比對演算法、滿分鼓勵彈窗、逐字紅綠燈、麥克風音量條** | `js/pronunciation-coach.js` | ~385 行 | `window.PronunciationCoach`：`PASS_THRESHOLD_PCT = 100`（無錯誤次數上限）、滿分「你很棒」彈窗、音量檢測 |
 | 修改 **四維闖關 (聽說讀寫)、單字卡、聽音選詞測驗** | `js/course-app.js` | ~789 行 | `window.CourseApp`：依清單動態產生頂部導覽、五天切換、第 3 關一鍵重排與三大分頁互動邏輯 |
 | 修改 **註冊／登入／切換使用者、右上角管理者 `10010227`、清除資料** | `js/learning-tracker.js` | ~911 行 | `window.LearningTracker`：通用關卡解鎖把關（依 `COURSES_MANIFEST`）、管理者模式與雲端同步 |
 | 修改 **顏色主題、按鈕、卡片排版樣式** | `css/app.css` | ~326 行 | 共用 CSS（支援 3 篇以上 `.top-nav` 自動換行；`body.theme-engl2` 翠綠主題） |
@@ -26,14 +26,14 @@
 
 ## 2. 前端模組載入順序與全域物件介面
 
-`course.html` 依序載入以下腳本（目前快取版本：`?v=20261223m16`）：
+`course.html` 依序載入以下腳本（目前快取版本：`?v=20261223m17`）：
 
 1. **`config.js`** ➔ `window.APP_CONFIG`
    - `GAS_API_URL`: Google Apps Script 部署之 `/exec` 網址
 2. **`data/courses-manifest.js`** ➔ `window.COURSES_MANIFEST`（陣列，每筆含 `id`, `title`, `levelOffset`, `days`, `dataFile`, `themeClass`, `tabs` 等）
    - `course.html` 依 `?id=` 選中並掛載為 `window.ACTIVE_COURSE_META`
 3. **`js/pronunciation-coach.js`** ➔ `window.PronunciationCoach`
-   - `PASS_THRESHOLD_PCT` (`73`) / `evaluate()` / `renderCard()` / `clearCard()` / `isMicTesting()` / `toggleMicTest()` / `stopMicTest()`
+   - `PASS_THRESHOLD_PCT` (`100`) / `evaluate()` / `renderCard()` / `clearCard()` / `showPraiseModal()` / `closePraiseModal()` / `isMicTesting()` / `toggleMicTest()` / `stopMicTest()`
 4. **`js/speech-engine.js`** ➔ `window.SpeechEngine`
    - **TTS**：`speakText(text, rate)`（先查本次頁面記憶體快取 → 呼叫後端 `tts_audio` → PCM 自動轉 WAV 播放，`playbackRate` 支援 `0.65x` 慢速；失敗退回瀏覽器 `speechSynthesis`）
    - **STT**：`toggleRecognition({ getTargetSentence, onNextStage, showFeedback })`
